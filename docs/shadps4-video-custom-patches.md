@@ -74,3 +74,16 @@ carries a `ps4recomp:` comment that names the entry here.
   not store (`srt_base_size`, `srt_base_flat_dw`, `image_sharps`, `variant_keys_seen`, for
   `LowerImageVariants`); a pipeline loaded from the cache has them empty.
 
+#### Signals
+
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/signals.{h,cpp}`, in place of
+  shadPS4's `core/signals.h`, which is not vendored.
+- **Why**: shadPS4 installs its own SIGSEGV handler, and its fault addresses are host addresses
+  equal to guest addresses. Here the runtime owns the handler and guest memory lies at
+  `mem_base`.
+- **Change**: `Core::Signals::Instance()->RegisterAccessViolationHandler` keeps handlers in a
+  fixed table in priority order; the runtime's crash handler passes faults in guest memory on
+  through `ps4_guest_fault_hook` with the guest address. The table is not allocated on first
+  use, because the first use may be in a signal handler. Illegal instruction handlers are not
+  provided: the video core registers none. `page_manager.cpp` is unchanged.
+

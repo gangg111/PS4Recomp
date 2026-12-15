@@ -63,6 +63,7 @@ func boundaryStubAddr(i int) uint64 { return 0x7f0000000 + uint64(i)*0x10 }
 var boundaryRuntimeSources = []string{
 	"core/recomp_runtime.c",
 	"core/ps4_quit.c",
+	"core/ps4_guest_fault.c",
 	"core/recomp_x87.c",
 	"core/recomp_sse42.c",
 	"kernel/threading/ps4_threading.c",

@@ -66,7 +66,30 @@ The runtime's SIGSEGV/SIGBUS handler (`recomp_install_crash_handler`) only repor
 the runtime never `mprotect`s guest ranges itself (`sceKernelMprotect` has no host effect,
 `ps4_direct_mem.c`). The video core's page tracker therefore gets the first look at every fault
 through a hook the crash handler calls first; a fault it does not own goes on to the crash
-report. Whether an app may use `userfaultfd` on Android is not measured; shadPS4 falls back to
+report. Done: `crash_handler` first calls `ps4_guest_fault_try_handle`
+(`pkg/runtime/core/ps4_guest_fault.c`), which takes a fault whose host address lies in guest
+memory, turns it into a guest address and calls `ps4_guest_fault_hook`. The video core defines
+the hook in `pkg/runtime/vulkan/shim/core/signals.cpp`, which replaces shadPS4's
+`core/signals.h`: handlers in priority order, called with the guest address, as the page tracker
+expects. Builds without the video core link `recomp_runtime.c`'s weak default, which owns no
+fault. Tested by `tests/guest_fault_android_test` with real faults on the Fold7 (write and read
+faults with exact guest addresses, priority order, a fault outside guest memory left to the
+crash path, two threads storing to one protected page): passes five runs in a row; with
+`--negative` (guest memory registered one page off) it fails 14 checks.
+
+Open, from a review of this design:
+- The page tracker's handler (`page_manager.cpp`) calls `Rasterizer::InvalidateMemory` and
+  `ReadMemory` from the signal handler, which take locks, as in shadPS4. A guest thread that
+  faults while holding one of those locks would deadlock; shadPS4 has the same exposure.
+- Host system calls that write into guest buffers (`read`, `recv`, `pread`) fail with `EFAULT`
+  on a write-protected page, without a signal. The runtime's HLE has to tell the tracker before
+  such a call.
+- `MAP_FIXED` and `munmap` over a protected range drop the protection silently; the runtime
+  reports remaps through `ps4_gnm_guest_remapped`, which the Vulkan side has to implement.
+- The tracker's page is 4 KiB (`PM_PAGE_BITS`), the Fold7's page size (`getconf PAGESIZE`). A
+  phone with 16 KiB pages needs a larger tracker page.
+- In an APK, ART's `libsigchain` sees SIGSEGV before the app's handler; the chain is not
+  measured yet. Whether an app may use `userfaultfd` on Android is not measured; shadPS4 falls back to
 the signal tracker when the syscall fails, and the signal tracker was measured on the Fold7 at 2.4 us per fault (`tools/spike_a/RESULTS.md`).
 
 #### x86 coupling
@@ -108,10 +131,11 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 #### Census of the vendored tree
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
-26 of 54 sources fail. The groups, each a piece of work:
+26 of 54 sources at first; 19 of 49 now. The groups, each a piece of work:
 
+- **Signals** (done): see "Fault handler ownership".
 - **Emulator core the video core calls** (not vendored, the runtime provides it):
-  `core/memory.h`, `core/signals.h`, `core/debug_state.h`, `core/devtools/*`,
+  `core/memory.h`, `core/debug_state.h`, `core/devtools/*`,
   `core/libraries/{libs,error_codes}.h`, `kernel/process.h`, `fiber/fiber.h`,
   `core/file_sys/ifile.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings

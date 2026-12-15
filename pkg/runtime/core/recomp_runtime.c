@@ -4,6 +4,7 @@
 #include "ps4_vfs.h"
 #include "ps4_log.h"
 #include "ps4_quit.h"
+#include "ps4_guest_fault.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -125,6 +126,9 @@ static void crash_report_host_registers(const void *ucontext) {
 }
 
 static void crash_handler(int sig, siginfo_t *si, void *ucontext) {
+  // A write to a guest page the Vulkan video core protected is not a crash.
+  if (ps4_guest_fault_try_handle(sig, si, ucontext))
+    return;
   g_crashing = 1; // before exit(1): the exit handlers it runs skip their waits
   ps4_log_drain_sync(1.0); // pending output first, so the FATAL report below is not lost
   if (g_current_ctx) {
@@ -436,6 +440,7 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
 
   ctx->mem_base = mem;
   ctx->mem_size = guest_mem_sz;
+  ps4_guest_memory_set(mem, guest_mem_sz);
   fprintf(stderr, "[ps4-recomp] guest memory at host %p (0x%llx bytes)\n", (void *)mem,
           (unsigned long long)guest_mem_sz);
 
@@ -2098,6 +2103,14 @@ __attribute__((weak)) void ps4_gnm_capture_save_for_quit(double timeout_s) { (vo
 // Whether the guest is writing a save, and how long ago it wrote the newest one (libSceSaveData).
 __attribute__((weak)) bool ps4_savedata_writing(void) { return false; }
 __attribute__((weak)) double ps4_savedata_write_age(void) { return -1.0; }
+// Faults in guest memory: only the Vulkan video core protects guest pages and provides the strong
+// definition (pkg/runtime/vulkan/shim/core/signals.cpp). In a build without it no guest page is
+// protected, so no fault there is one to resume.
+__attribute__((weak)) bool ps4_guest_fault_hook(void *ucontext, uint64_t guest_addr) {
+  (void)ucontext;
+  (void)guest_addr;
+  return false;
+}
 
 // ---- Guest spin-wait throttle -------------------------------------------------------------
 // x86 PAUSE carries no architectural effect: the guest thread is telling the CPU that it is
