@@ -6,7 +6,7 @@
 #include <string.h>
 #include <time.h>
 
-int ps4_host_choose_language(void); // ps4_settings.m
+int ps4_host_choose_language(void); // ps4_settings.c
 
 int32_t sceSystemServiceParamGetInt(int32_t paramId, int32_t *value) {
     if (!value) {

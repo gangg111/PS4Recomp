@@ -30,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-int ps4_host_choose_language(void); // libSceSystemService/ps4_settings.m
+int ps4_host_choose_language(void); // libSceSystemService/ps4_settings.c
 
 #define SDD_DIRNAME_SIZE 32
 #define SDD_MAX_ITEMS 256

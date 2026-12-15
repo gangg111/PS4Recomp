@@ -137,11 +137,12 @@ int ps4_host_crashing(void);
 // The crash handler (SIGSEGV, SIGBUS, SIGTRAP, SIGILL): installed by recomp_init_runtime; host
 // tests install it on their own.
 void recomp_install_crash_handler(void);
-// Startup settings (libSceSystemService/ps4_settings.m): resolved once before the guest starts.
+// Startup settings (libSceSystemService/ps4_settings.c): resolved once before the guest starts.
 void ps4_host_settings_init(void);
 void ps4_stall_watchdog_note_present(void); // frame stall diagnostics (PS4_STALL_WATCHDOG)
 void ps4_stall_watchdog_arm(void);          // starts it at sceVideoOutOpen: the stall counts from the open
 int ps4_host_setting_pro_mode(void);
+int ps4_host_choose_language(void); // the system language reported to the game, an Orbis code
 // Presentation options: they change while the game runs, read them every frame.
 int ps4_host_setting_upscale(void);
 int ps4_host_setting_hud(void);
@@ -152,7 +153,7 @@ int ps4_host_setting_vibration(void); // rumble; read on every pad read
 // PS4_NO_DIALOGS forbids the window.
 void ps4_host_settings_show(void *ns_window, void (*closed)(void));
 bool ps4_host_settings_available(void);
-int ps4_host_ui_language(void); // Orbis code of the macOS user language, for the texts of the runtime
+int ps4_host_ui_language(void); // Orbis code of the user's system language, for the texts of the runtime
 void ps4_keyboard_destroy(void);
 void ps4_vfs_destroy(void);
 void ps4_aio_destroy(void);

@@ -46,6 +46,14 @@ int32_t sceKeyboardReadState(int32_t handle, OrbisKeyboardData* data);
 int32_t sceKeyboardGetKey2Char(int32_t handle, bool unknown, int32_t locks, int32_t mods, int32_t keycode, OrbisKeyboardKey2Char* data);
 int32_t sceKeyboardGetHandle(int32_t userID, int32_t type, int32_t index);
 
+// Input from the host layer (ps4_keyboard.c): a key by its USB HID usage code (0xE0..0xE7, the
+// modifier keys, also set their ORBIS_KEYBOARD_MOD_* bit), the lock state (ORBIS_KEYBOARD_*_LOCK
+// bits), and the modifier groups held when the host only knows that (the left ORBIS_KEYBOARD_MOD_*
+// bit of each group held: a group not held is cleared, a held one without either bit gets the left).
+void ps4_keyboard_hid_key(uint16_t hid, int is_down);
+void ps4_keyboard_set_locks(uint32_t locks);
+void ps4_keyboard_sync_mods(uint32_t held);
+// macOS host layer (ps4_keyboard_mac.m): AppKit key codes and modifier flags.
 void ps4_keyboard_handle_key(unsigned short keyCode, int isDown, uintptr_t modifierFlags);
 void ps4_keyboard_handle_flags(uintptr_t modifierFlags);
 void ps4_keyboard_destroy(void);
