@@ -11,6 +11,7 @@
 #include "common/hash.h"
 #include "core/emulator_settings.h"
 #include "core/memory.h"
+#include "core/guest_address.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -151,7 +152,7 @@ void TextureCache::DownloadImageMemory(ImageId image_id, DownloadMemoryFlags fla
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
     if (image.cpu_hash == 0) {
         // Initialize hash
-        const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+        const u8* addr = Core::FromGuestAddress<const u8*>(image.info.guest_address);
         image.cpu_hash = XXH3_64bits(addr, image.info.guest_size);
     }
     image.flags |= ImageFlagBits::MaybeCpuDirty;
@@ -213,7 +214,7 @@ void TextureCache::MarkAsMaybeGpuDirty(VAddr addr, size_t size) {
         if (image.gpu_hash == 0) {
             // Read backing pages directly, without faulting through the guest readback path.
             // An unavailable baseline keeps the conservative GC behavior.
-            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+            const u8* addr = Core::FromGuestAddress<const u8*>(image.info.guest_address);
             image.gpu_hash = XXH3_64bits(addr, image.info.guest_size);
         }
         image.flags |= ImageFlagBits::MaybeGpuDirty;
@@ -821,7 +822,7 @@ void TextureCache::RefreshImage(Image& image) {
         // The image size should be less than page size to be considered MaybeCpuDirty
         // So this calculation should be very uncommon and reasonably fast
         // For now we'll just check up to 64 first pixels
-        const auto addr = std::bit_cast<u8*>(image.info.guest_address);
+        const auto addr = Core::FromGuestAddress<const u8*>(image.info.guest_address);
         const u32 w = std::min(image.info.size.width, u32(8));
         const u32 h = std::min(image.info.size.height, u32(8));
 
@@ -1093,7 +1094,7 @@ void TextureCache::GarbageCollectImages() {
 
         for (const auto& image_id : maybe_download) {
             const auto& image = slot_images[image_id];
-            const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
+            const u8* addr = Core::FromGuestAddress<const u8*>(image.info.guest_address);
             const u64 hash = XXH3_64bits(addr, image.info.guest_size);
             if (image.gpu_hash == hash) {
                 download_queue.push_back(image_id);

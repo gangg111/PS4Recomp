@@ -247,14 +247,19 @@ static constexpr const BinaryInfo& SearchBinaryInfo(const u32* code) {
     UNREACHABLE_MSG("Shader binary info not found.");
 }
 
-static constexpr Shader::ShaderParams GetParams(const auto& sh) {
-    const auto* code = sh.template Address<u32*>();
+/// The program's parameters, its code read at `code`: the program's address as a host pointer,
+/// for a caller whose guest memory is not at the guest's own addresses.
+static constexpr Shader::ShaderParams GetParams(const auto& sh, const u32* code) {
     const auto& bininfo = SearchBinaryInfo(code);
     return {
         .user_data = sh.user_data,
         .code = std::span{code, bininfo.length / sizeof(u32)},
         .hash = bininfo.shader_hash,
     };
+}
+
+static constexpr Shader::ShaderParams GetParams(const auto& sh) {
+    return GetParams(sh, sh.template Address<const u32*>());
 }
 
 } // namespace AmdGpu

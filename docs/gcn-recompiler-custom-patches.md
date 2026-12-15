@@ -549,3 +549,17 @@ Hogwarts Legacy binds 1x1 RGBA8 T#s to depth-compare instructions. No authoritat
 - **Change**: shadPS4's files, except in `path_util`: shadPS4 fills the user paths in a static initializer that picks a directory by platform (current directory, `$HOME`, Application Support) and creates about 20 directories and a notice file when the library loads. Here nothing is set at load; `SetUserDir(root)` creates the same tree under a root the host passes (the Android app's files directory has no `$HOME`), and `GetUserPath` of an unset path asserts instead of throwing `std::out_of_range`. `FindGameByID` (game discovery, needs shadPS4's file system) was dropped. `gcn_set_dump_dir(dir)` sets `PathType::ShaderDir` to `dir`, so dumps still go to `<dir>/dumps`.
 - **Test**: `gcn_paths_test` (CTest): nothing set at load, the dump directory, the 20 directories of `SetUserDir`, an `IOFile` write, read back, append and seek. Run on a Galaxy Z Fold7 built with NDK r29; with a non-empty scratch directory it fails as it should. The macOS build of this change was not compiled (no Mac here).
 - **Limits**: User paths are set before other threads read them; `SetUserPath` is not synchronised, as in shadPS4.
+
+### 6.38 Shader parameters from a code pointer (`GetParams(sh, code)`)
+
+- **Files**: `video_core/amdgpu/regs_shader.h`.
+- **Rationale**: `GetParams(sh)` reads the program's code at `sh.Address<u32*>()`, the guest
+  address as a pointer, which holds only where guest memory is at the guest's own addresses. The
+  Vulkan video core of the Android build (`3rdparty/shadps4-video`) has guest memory at a base
+  address and must read the code there.
+- **Change**: `GetParams(sh, code)` takes the code pointer; `GetParams(sh)` calls it with
+  `sh.Address<const u32*>()`, so its behaviour is unchanged. The video core calls the new overload
+  (`GetGuestParams` in `vk_pipeline_cache.cpp`).
+- **Test**: `tests/guest_address_android_test` (Fold7, NDK r29) builds a program with its binary
+  info in guest memory at a random host address and checks the code span, length and hash.
+  `api/gcn_recompiler.cpp` compiles with NDK r29; the macOS build was not compiled.

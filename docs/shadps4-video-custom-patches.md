@@ -193,3 +193,30 @@ carries a `ps4recomp:` comment that names the entry here.
 - `common/thread.{h,cpp}`: `GetCurrentThreadName` (used by shadPS4's logger, which the port does
   not build) and the thread-name copies into shadPS4's emulated guest thread
   (`Libraries::Kernel::g_curthread`) are removed; the runtime owns guest threads.
+
+#### Guest addresses
+
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/guest_address.h`
+  (`Core::FromGuestAddress<T>`, `Core::ToGuestAddress`).
+- **Why**: shadPS4 maps guest memory at the guest's own addresses and makes pointers from guest
+  addresses with casts; the runtime's guest memory is at `mem_base` (see
+  `docs/vulkan-renderer-port.md`, "Guest addresses are not host addresses").
+- **Change**: every cast that turns a guest address into a pointer goes through
+  `FromGuestAddress` (pointer: `mem_base + addr`, 0 is `nullptr`; integer: unchanged, 64-bit only):
+  - `video_core/amdgpu/pm4_cmds.h`: the 18 address accessors of the packets;
+  - `video_core/amdgpu/liverpool.cpp`: the compute queue's command buffer base is
+    `ToGuestAddress(acb.data())`, so it compares with `DMA_DATA` destinations, and the patched
+    `DISPATCH_DIRECT` header is found at `FromGuestAddress`;
+  - `video_core/renderer_vulkan/vk_rasterizer.cpp`: the clear color of a fast clear, and the host
+    paths of `FillBuffer` and `CopyBuffer`;
+  - `video_core/renderer_vulkan/vk_shader_hle.cpp`: the copy shader's control buffer;
+  - `video_core/texture_cache/texture_cache.cpp`: the four hashes and reads of
+    `image.info.guest_address` (the comment above one of them, "Read backing pages directly", is
+    shadPS4's; the code reads the guest view there, as shadPS4's does);
+  - `video_core/renderer_vulkan/vk_pipeline_cache.cpp`: `GetGuestParams` reads a program's code at
+    `FromGuestAddress` of its address, and a program without code is address 0.
+- **Unchanged**: addresses used as integers (cache keys, page tracking, `CopyBuffer` and
+  `FillBuffer` arguments), and `TryWriteBacking` calls, whose pointer argument is a guest address
+  the memory facade resolves.
+- **Test**: `tests/guest_address_android_test` on the Fold7 (the packet accessors and
+  `GetParams` over guest memory at a random host address); `--negative` (identity mapping) fails.

@@ -50,11 +50,19 @@ interval sets), and only the places that turn one into a host pointer translate 
   the runtime's memory facade implements with `mem_base`;
 - `impl.Protect` (page tracking) protects `mem_base + addr`, and the fault handler maps a host
   fault address back to a guest address;
-- direct dereferences: about 79 casts in `amdgpu/liverpool.cpp` (PM4 parsing: most are inside a
-  command buffer whose base is translated once, the rest are packet addresses), and about 26
-  elsewhere (`texture_cache.cpp` reads of `guest_address`, `vk_rasterizer.cpp`, `pm4_cmds.h`,
-  `regs_shader.h`). Each translated site gets a `ps4recomp:` comment, and the list goes into a
-  patch document like `docs/gcn-recompiler-custom-patches.md`.
+- direct dereferences (done) go through `Core::FromGuestAddress<T>`
+  (`pkg/runtime/vulkan/shim/core/guest_address.h`): a pointer `T` points into the guest view
+  (`mem_base + addr`, guest address 0 is `nullptr`), an integer `T` stays the guest address. The
+  PM4 packet accessors use it (18 in `amdgpu/pm4_cmds.h`), so the packets' pointers in
+  `liverpool.cpp` (fence and data writes, `WAIT_REG_MEM` polls, indirect buffers, `COND_EXEC`)
+  are translated where they are made; the command buffers the runtime submits are host spans
+  already. The other sites: the compute queue's patch of `DISPATCH_DIRECT` from `DMA_DATA`
+  (`ToGuestAddress` of the queue's command buffer), the rasterizer's clear color, `FillBuffer` and
+  `CopyBuffer` host paths, the copy shader HLE's control buffer, four reads of
+  `guest_address` in `texture_cache.cpp`, and shader code (`GetGuestParams` in
+  `vk_pipeline_cache.cpp`, over gcn-recompiler's `GetParams(sh, code)`, patch 6.38). The list is
+  in `docs/shadps4-video-custom-patches.md`, "Guest addresses". Tested on the Fold7 with
+  `tests/guest_address_android_test`.
 
 Guest memory stays ordinary host memory: the video core copies guest data into Vulkan buffers
 and images and writes results back through the facade, so guest RAM allocated by Vulkan
@@ -201,7 +209,7 @@ renderer is not yet linked with the runtime or run. The groups, each a piece of 
 - **Video out port** (done): the command processor's waits on flip labels go to the runtime's
   labels (`pkg/runtime/vulkan/video_out_port.cpp`); `ps4_videoout.c` wakes them when it clears a
   label. The command processor must be given `RuntimeVoPort()` (`Liverpool::SetVoPort`).
-  `IsVoLabel` takes a host pointer into guest memory, so it recognises a label only once the PM4
-  packet addresses are translated (see "Guest addresses are not host addresses").
+  `IsVoLabel` takes a host pointer into guest memory, which the translated `WAIT_REG_MEM`
+  address is (see "Guest addresses are not host addresses").
 - **Include paths** (done): `common/elf_info.h` includes from `common/`.
 
