@@ -249,7 +249,11 @@ typedef struct Delivery {
     size_t *extd_value_lens;
 } Delivery;
 
+#if defined(PTHREAD_RECURSIVE_MUTEX_INITIALIZER)
 static pthread_mutex_t g_mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+#else
+static pthread_mutex_t g_mutex = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP; // glibc and bionic spelling
+#endif
 static int32_t g_current_lib_context_id;
 static IdMap g_lib_contexts; // LibraryContext *
 static uint64_t g_last_timeout_check;

@@ -7,7 +7,7 @@
 #ifndef PS4_HANDLE_TABLE_H
 #define PS4_HANDLE_TABLE_H
 
-#include <os/lock.h>
+#include "ps4_os.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,13 +23,13 @@ typedef struct Ps4HandleObject {
 } Ps4HandleObject;
 
 typedef struct Ps4HandleTable {
-    os_unfair_lock lock;
+    ps4_os_lock_t lock;
     uint32_t max;  // ids are 1..max
     uint32_t hint; // where the next free-slot search starts
     Ps4HandleObject **slots;
 } Ps4HandleTable;
 
-#define PS4_HANDLE_TABLE_INIT(max_ids) {OS_UNFAIR_LOCK_INIT, (max_ids), 0, NULL}
+#define PS4_HANDLE_TABLE_INIT(max_ids) {PS4_OS_LOCK_INIT, (max_ids), 0, NULL}
 
 // Stores obj (whose destroy is set) with one reference held by the table; 0 when the table is
 // full or cannot be allocated.
@@ -49,7 +49,6 @@ static inline uint64_t ps4_mono_ns(void) {
 }
 
 // Waits on cond until deadline (ps4_mono_ns time) at the latest: false once it has passed.
-// macOS condition variables cannot use CLOCK_MONOTONIC, so this waits relative to now.
 static inline bool ps4_cond_wait_until(pthread_cond_t *cond, pthread_mutex_t *mutex, uint64_t deadline) {
     const uint64_t now = ps4_mono_ns();
     if (now >= deadline) {
@@ -57,7 +56,7 @@ static inline bool ps4_cond_wait_until(pthread_cond_t *cond, pthread_mutex_t *mu
     }
     const uint64_t rel = deadline - now;
     const struct timespec ts = {.tv_sec = (time_t)(rel / 1000000000ull), .tv_nsec = (long)(rel % 1000000000ull)};
-    pthread_cond_timedwait_relative_np(cond, mutex, &ts);
+    ps4_os_cond_wait_rel(cond, mutex, &ts);
     return ps4_mono_ns() < deadline;
 }
 

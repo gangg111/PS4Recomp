@@ -18,9 +18,9 @@
 #include "ps4_sfo.h"
 #include "ps4_system_service.h"
 #include "ps4_vfs.h"
+#include "ps4_os.h"
 #include <dirent.h>
 #include <errno.h>
-#include <removefile.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,11 +125,10 @@ static void temp_dir_path(char *out_path, size_t out_sz) {
 
 // Deletes the temporary data directory with its contents and creates it empty.
 static void format_temp_dir(const char *temp_dir) {
-    removefile_state_t state = removefile_state_alloc();
-    if (removefile(temp_dir, state, REMOVEFILE_RECURSIVE) != 0 && errno != ENOENT) {
-        fprintf(stderr, "[ps4-appcontent] could not clear %s: %s\n", temp_dir, strerror(errno));
+    const int e = ps4_os_remove_tree(temp_dir);
+    if (e != 0 && e != ENOENT) {
+        fprintf(stderr, "[ps4-appcontent] could not clear %s: %s\n", temp_dir, strerror(e));
     }
-    removefile_state_free(state);
 }
 
 // shadPS4 CanAddEntitlement: room in the list and the label not yet listed for the service.

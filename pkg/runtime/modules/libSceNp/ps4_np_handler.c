@@ -12,6 +12,7 @@
 // here.
 
 #include "ps4_np_handler.h"
+#include "ps4_os.h"
 #include "ps4_json_object.h"
 #include "ps4_npbind.h"
 #include "ps4_np_manager.h"
@@ -1018,7 +1019,7 @@ static void try_reconnect(void) {
 // schedules their reconnection.
 static void *worker_main(void *arg) {
     (void)arg;
-    pthread_setname_np("NpHandler:Worker");
+    ps4_os_set_thread_name("NpHandler:Worker");
     pthread_mutex_lock(&g_np.worker_mutex);
     while (atomic_load(&g_np.worker_running)) {
         struct timespec ts;

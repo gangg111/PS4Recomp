@@ -4,7 +4,8 @@
 // part of threads/pthread.cpp and the SIGUSR1 case of core/signals.cpp). Signals live in the
 // guest only: every guest thread has its own pending counts and signal mask, sigaction sets a
 // process-wide guest action table, and pthread_kill / raise make a signal pending on the target
-// and, unless it blocks the signal, interrupt it with a host SIGUSR1. The host SIGUSR1 handler
+// and, unless it blocks the signal, interrupt it with the host wake signal (PS4_OS_SIG_WAKE:
+// SIGUSR1 on macOS, a real-time signal on Linux). The host handler
 // takes one pending unblocked signal of the thread it interrupted and runs its guest handler
 // right there, on the interrupted guest context (shadPS4 DispatchPendingSignals).
 // sceKernelInstallExceptionHandler is a sigaction with the SCE handler signature.
@@ -43,9 +44,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#endif
+#include "ps4_os.h"
 
 #define ORBIS_KERNEL_ERROR_ESRCH 0x80020003u
 #define ORBIS_KERNEL_ERROR_EINVAL 0x80020016u
@@ -121,7 +120,7 @@ typedef struct GuestSigaction {
 
 // The process's guest actions (shadPS4 PosixActions) and the SCE exception handlers
 // (sceSigactionCallbacks). sce[i] marks an action sceKernelInstallExceptionHandler set: its
-// handler takes (signum, ucontext). Writers hold g_actions_mx with the host SIGUSR1 blocked, so
+// handler takes (signum, ucontext). Writers hold g_actions_mx with the host wake signal blocked, so
 // a guest handler on the same thread never waits for it.
 static GuestSigaction g_actions[PS4_NSIG];
 static bool g_action_sce[PS4_NSIG];
@@ -161,22 +160,14 @@ static bool is_blocked(RecompThread *t, int sig) {
   return (atomic_load_explicit(&t->sig_mask[i >> 5], memory_order_acquire) >> (i & 31)) & 1u;
 }
 
-static void sema_signal(RecompThread *t) {
-#if defined(__APPLE__)
-  semaphore_signal((semaphore_t)t->sig_sema);
-#endif
-}
+static void sema_signal(RecompThread *t) { ps4_os_sema_post(t->sig_sema); }
 
-static void sema_wait(RecompThread *t) {
-#if defined(__APPLE__)
-  // KERN_ABORTED (a signal handler ran) is a wakeup like any other: the callers re-check.
-  semaphore_wait((semaphore_t)t->sig_sema);
-#endif
-}
+// A signal handler that ran ends the wait like any other wakeup: the callers re-check.
+static void sema_wait(RecompThread *t) { ps4_os_sema_wait(t->sig_sema); }
 
 static void install_host_handler(void);
 
-// A signal becomes pending (shadPS4 Pthread::QueueSignal). The host SIGUSR1 handler that
+// A signal becomes pending (shadPS4 Pthread::QueueSignal). The host wake handler that
 // delivers it is in place from the first one on.
 static void queue_signal(RecompThread *t, int sig) {
   pthread_once(&g_handler_once, install_host_handler);
@@ -217,20 +208,20 @@ static void install_host_handler(void) {
   sa.sa_sigaction = host_sigusr1_handler;
   sa.sa_flags = SA_SIGINFO | SA_RESTART;
   sigemptyset(&sa.sa_mask);
-  if (sigaction(SIGUSR1, &sa, NULL) != 0) {
-    fprintf(stderr, "[ps4-signals] sigaction(SIGUSR1) failed: %s\n", strerror(errno));
+  if (sigaction(PS4_OS_SIG_WAKE, &sa, NULL) != 0) {
+    fprintf(stderr, "[ps4-signals] sigaction(%d) failed: %s\n", PS4_OS_SIG_WAKE, strerror(errno));
     abort();
   }
 }
 
-// Interrupts t with a host SIGUSR1 (shadPS4 Pthread::WakeForSignal), on the host thread that
+// Interrupts t with the host wake signal (shadPS4 Pthread::WakeForSignal), on the host thread that
 // runs it now (a fiber's own host thread in fiber thread mode). t is the calling thread, or
 // t->lock is held and t is alive, so its host thread has not ended.
 static void wake_for_signal(RecompThread *t) {
   pthread_t target = t->host_thread;
   pthread_t fiber_host;
   if (t->ctx && ps4_fiber_endpoint_host_thread(t->ctx, &fiber_host)) target = fiber_host;
-  pthread_kill(target, SIGUSR1);
+  pthread_kill(target, PS4_OS_SIG_WAKE);
 }
 
 // ---- Actions.
@@ -245,7 +236,7 @@ static void action_read(int sig, GuestSigaction *a, bool *sce) {
 static void actions_lock(sigset_t *saved) {
   sigset_t usr1;
   sigemptyset(&usr1);
-  sigaddset(&usr1, SIGUSR1);
+  sigaddset(&usr1, PS4_OS_SIG_WAKE);
   pthread_sigmask(SIG_BLOCK, &usr1, saved);
   pthread_mutex_lock(&g_actions_mx);
 }
@@ -343,16 +334,11 @@ static inline uint64_t *gprs_slot(GuestGprs *g, uint32_t off) { return (uint64_t
 
 // The host registers of the interruption when it hit recompiled code of ctx, else NULL.
 static uint64_t *interrupted_guest_regs(GuestContext *ctx, void *host_uc) {
-#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
   if (!host_uc) return NULL;
-  arm_thread_state64_t *st = &((ucontext_t *)host_uc)->uc_mcontext->__ss;
-  if (recomp_pc_in_guest_code((uint64_t)st->__pc) && st->__x[28] == (uint64_t)(uintptr_t)ctx->mem_base &&
-      st->__x[26] >= 0x10000ULL && st->__x[26] < ctx->mem_size)
-    return st->__x;
-#else
-  (void)ctx;
-  (void)host_uc;
-#endif
+  uint64_t *x = ps4_os_uc_x(host_uc);
+  if (x && recomp_pc_in_guest_code(ps4_os_uc_pc(host_uc)) && x[28] == (uint64_t)(uintptr_t)ctx->mem_base &&
+      x[26] >= 0x10000ULL && x[26] < ctx->mem_size)
+    return x;
   return NULL;
 }
 
@@ -497,7 +483,7 @@ static void dispatch_pending(RecompThread *t, GuestContext *ctx, void *host_uc) 
 
 static void host_sigusr1_handler(int sig, siginfo_t *si, void *host_uc) {
   (void)si;
-  if (sig != SIGUSR1) return;
+  if (sig != PS4_OS_SIG_WAKE) return;
   const int saved_errno = errno;
   RecompThread *t = recomp_get_current_thread();
   GuestContext *ctx = g_current_ctx;
@@ -513,7 +499,7 @@ static void host_sigusr1_handler(int sig, siginfo_t *si, void *host_uc) {
   if (slot != (uint64_t)(uintptr_t)ctx && ps4_fiber_threads_mode()) {
     pthread_t target;
     if (ps4_fiber_endpoint_host_thread((GuestContext *)(uintptr_t)slot, &target) &&
-        !pthread_equal(target, pthread_self()) && pthread_kill(target, SIGUSR1) == 0) {
+        !pthread_equal(target, pthread_self()) && pthread_kill(target, PS4_OS_SIG_WAKE) == 0) {
       errno = saved_errno;
       return;
     }

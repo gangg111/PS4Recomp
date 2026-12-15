@@ -2,22 +2,23 @@
 // Guest vblank timeline (see ps4_vblank_clock.h).
 #include "ps4_vblank_clock.h"
 
+#include "ps4_os.h"
+
+#if defined(__APPLE__)
 #include <mach/mach.h>
-#include <mach/mach_time.h>
 #include <mach/thread_policy.h>
+#else
+#include <sched.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 
-// libsystem caches the timebase: no system call
-static mach_timebase_info_data_t timebase(void) {
-    mach_timebase_info_data_t tb;
-    mach_timebase_info(&tb);
-    return tb;
-}
+// libsystem caches the timebase on macOS (no system call); on Linux the ticks are nanoseconds.
+static ps4_os_timebase_t timebase(void) { return ps4_os_timebase(); }
 
 uint64_t ps4_vblank_now_ns(void) {
-    const mach_timebase_info_data_t tb = timebase();
-    return (uint64_t)((unsigned __int128)mach_absolute_time() * tb.numer / tb.denom);
+    const ps4_os_timebase_t tb = timebase();
+    return (uint64_t)((unsigned __int128)ps4_os_ticks() * tb.numer / tb.denom);
 }
 
 uint64_t ps4_vblank_epoch_ns(void) {
@@ -30,15 +31,16 @@ uint64_t ps4_vblank_epoch_ns(void) {
 }
 
 void ps4_vblank_wait_until_ns(uint64_t t_ns) {
-    const mach_timebase_info_data_t tb = timebase();
-    // rounded up: once mach time reaches it, ps4_vblank_now_ns() >= t_ns
+    const ps4_os_timebase_t tb = timebase();
+    // rounded up: once the tick counter reaches it, ps4_vblank_now_ns() >= t_ns
     const uint64_t deadline = (uint64_t)(((unsigned __int128)t_ns * tb.denom + tb.numer - 1) / tb.numer);
-    // mach_wait_until returns early when the thread is interrupted: sleep again
-    while (mach_absolute_time() < deadline) mach_wait_until(deadline);
+    // the wait returns early when the thread is interrupted: sleep again
+    while (ps4_os_ticks() < deadline) ps4_os_wait_until(deadline);
 }
 
 bool ps4_vblank_thread_realtime(void) {
-    const mach_timebase_info_data_t tb = timebase();
+#if defined(__APPLE__)
+    const ps4_os_timebase_t tb = timebase();
     const uint64_t period_ns = 1000000000ull / PS4_VBLANK_HZ;
     // the work between two ticks (a vblank post, a frame's present encoding) is far below this:
     // up to 4 ms of CPU within the first 8 ms after the wake-up, preemptible
@@ -50,4 +52,12 @@ bool ps4_vblank_thread_realtime(void) {
     };
     return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
                              (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
+#else
+    // SCHED_FIFO needs CAP_SYS_NICE or an RLIMIT_RTPRIO, which an Android app does not have:
+    // then the thread gets the most urgent nice level an app may set, and the answer is false.
+    const struct sched_param sp = {.sched_priority = 1};
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0) return true;
+    ps4_os_set_qos(PS4_OS_QOS_INTERACTIVE);
+    return false;
+#endif
 }

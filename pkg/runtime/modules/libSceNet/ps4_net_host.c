@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Host side of the guest network stack: shadPS4 core/net/host_net.cpp, macOS backend.
+// Host side of the guest network stack: shadPS4 core/net/host_net.cpp, macOS backend (kqueue epolls),
+// and a native epoll on Linux.
 
 #include "ps4_net_host.h"
 #include "ps4_net_types.h"
+#include "ps4_os.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#if defined(__APPLE__)
 #include <sys/event.h>
+#else
+#include <sys/epoll.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <time.h>
@@ -121,9 +127,8 @@ int ps4_net_host_last_error(void) {
 bool ps4_net_host_configure(int s) {
     if (!set_nonblocking(s)) return false;
     set_cloexec(s);
-    // Don't let a dead peer SIGPIPE the process.
-    const int on = 1;
-    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+    // Don't let a dead peer SIGPIPE the process (on Linux: ps4_net_host_sendto's flags).
+    ps4_os_socket_nosigpipe(s);
     return true;
 }
 
@@ -162,10 +167,10 @@ int ps4_net_host_prepare_bind(int s, bool reuse_addr, bool reuse_port) {
 }
 
 void ps4_net_host_prepare_close(int s, bool guest_blocking) {
-    // Darwin's SO_LINGER counts clock ticks; SO_LINGER_SEC is the BSD option in seconds.
+    // The linger time in seconds (PS4_OS_SO_LINGER_SECONDS).
     struct linger value = {0, 0};
     socklen_t len = sizeof(value);
-    if (getsockopt(s, SOL_SOCKET, SO_LINGER_SEC, &value, &len) != 0 || value.l_onoff == 0 || value.l_linger <= 0) {
+    if (getsockopt(s, SOL_SOCKET, PS4_OS_SO_LINGER_SECONDS, &value, &len) != 0 || value.l_onoff == 0 || value.l_linger <= 0) {
         return; // no linger or linger 0, the same in every mode
     }
     if (guest_blocking) {
@@ -175,7 +180,7 @@ void ps4_net_host_prepare_close(int s, bool guest_blocking) {
         return;
     }
     value.l_onoff = 0;
-    setsockopt(s, SOL_SOCKET, SO_LINGER_SEC, &value, sizeof(value));
+    setsockopt(s, SOL_SOCKET, PS4_OS_SO_LINGER_SECONDS, &value, sizeof(value));
 }
 
 int ps4_net_host_connect(int s, const struct sockaddr *addr, socklen_t len) {
@@ -218,7 +223,8 @@ int ps4_net_host_sendto(int s, const void *buf, size_t len, int flags, const str
                         socklen_t addr_len, int64_t *out) {
     ssize_t n;
     do {
-        n = addr ? sendto(s, buf, len, flags, addr, addr_len) : send(s, buf, len, flags);
+        n = addr ? sendto(s, buf, len, flags | PS4_OS_SEND_NOSIGNAL, addr, addr_len)
+                 : send(s, buf, len, flags | PS4_OS_SEND_NOSIGNAL);
     } while (n < 0 && errno == EINTR);
     if (n < 0) return ps4_net_host_last_error();
     *out = n;
@@ -288,24 +294,25 @@ Ps4NetWaitResult ps4_net_host_wait_one(int s, uint32_t interest, const Ps4NetWak
     }
 }
 
+#if defined(__APPLE__)
 bool ps4_net_host_epoll_init(Ps4NetHostEpoll *ep) {
-    ep->kq = -1;
+    ep->fd = -1;
     if (!ps4_net_wake_init(&ep->wake)) return false;
-    ep->kq = kqueue();
-    if (ep->kq < 0) {
+    ep->fd = kqueue();
+    if (ep->fd < 0) {
         ps4_net_wake_destroy(&ep->wake);
         return false;
     }
-    set_cloexec(ep->kq);
+    set_cloexec(ep->fd);
     struct kevent kev;
     EV_SET(&kev, ep->wake.read_fd, EVFILT_READ, EV_ADD, 0, 0, (void *)(uintptr_t)PS4_NET_RESERVED_TAG);
-    kevent(ep->kq, &kev, 1, NULL, 0, NULL);
+    kevent(ep->fd, &kev, 1, NULL, 0, NULL);
     return true;
 }
 
 void ps4_net_host_epoll_destroy(Ps4NetHostEpoll *ep) {
-    if (ep->kq >= 0) close(ep->kq);
-    ep->kq = -1;
+    if (ep->fd >= 0) close(ep->fd);
+    ep->fd = -1;
     ps4_net_wake_destroy(&ep->wake);
 }
 
@@ -318,7 +325,7 @@ int ps4_net_host_epoll_set(Ps4NetHostEpoll *ep, int s, uint64_t tag, uint32_t ev
     struct kevent results[2];
     EV_SET(&changes[0], s, EVFILT_READ, (events & PS4_NET_EV_IN) ? arm : disarm, 0, 0, (void *)(uintptr_t)tag);
     EV_SET(&changes[1], s, EVFILT_WRITE, (events & PS4_NET_EV_OUT) ? arm : disarm, 0, 0, (void *)(uintptr_t)tag);
-    const int n = kevent(ep->kq, changes, 2, results, 2, NULL);
+    const int n = kevent(ep->fd, changes, 2, results, 2, NULL);
     if (n < 0) return ps4_net_host_last_error();
     for (int i = 0; i < n; i++) {
         // EV_RECEIPT gives an EV_ERROR entry per change, data 0 on success. ENOENT is deleting a
@@ -351,7 +358,7 @@ int ps4_net_host_epoll_wait(Ps4NetHostEpoll *ep, Ps4NetHostEvent *out, int cap, 
             ts.tv_nsec = (long)(left % 1000000000LL);
             pts = &ts;
         }
-        const int n = kevent(ep->kq, NULL, 0, buf, cap, pts);
+        const int n = kevent(ep->fd, NULL, 0, buf, cap, pts);
         if (n < 0) {
             if (errno == EINTR) continue;
             return ps4_net_host_last_error();
@@ -385,3 +392,83 @@ int ps4_net_host_epoll_wait(Ps4NetHostEpoll *ep, Ps4NetHostEvent *out, int cap, 
         if (n > 0 || expired(deadline_ns)) return 0;
     }
 }
+
+#else
+
+// Linux: a native epoll. Level-triggered as the kqueue backend; a socket with neither EvIn nor
+// EvOut is deleted from the set, so it reports nothing either (where epoll would still report
+// ERR and HUP).
+bool ps4_net_host_epoll_init(Ps4NetHostEpoll *ep) {
+    ep->fd = -1;
+    if (!ps4_net_wake_init(&ep->wake)) return false;
+    ep->fd = epoll_create1(EPOLL_CLOEXEC);
+    if (ep->fd < 0) {
+        ps4_net_wake_destroy(&ep->wake);
+        return false;
+    }
+    struct epoll_event ev = {.events = EPOLLIN, .data.u64 = PS4_NET_RESERVED_TAG};
+    if (epoll_ctl(ep->fd, EPOLL_CTL_ADD, ep->wake.read_fd, &ev) != 0) {
+        ps4_net_host_epoll_destroy(ep);
+        return false;
+    }
+    return true;
+}
+
+void ps4_net_host_epoll_destroy(Ps4NetHostEpoll *ep) {
+    if (ep->fd >= 0) close(ep->fd);
+    ep->fd = -1;
+    ps4_net_wake_destroy(&ep->wake);
+}
+
+int ps4_net_host_epoll_set(Ps4NetHostEpoll *ep, int s, uint64_t tag, uint32_t events) {
+    if (!(events & (PS4_NET_EV_IN | PS4_NET_EV_OUT))) {
+        // ENOENT is deleting a socket that was never added.
+        if (epoll_ctl(ep->fd, EPOLL_CTL_DEL, s, NULL) != 0 && errno != ENOENT) return ps4_net_host_last_error();
+        return 0;
+    }
+    struct epoll_event ev = {
+        .events = ((events & PS4_NET_EV_IN) ? (EPOLLIN | EPOLLRDHUP) : 0u) | ((events & PS4_NET_EV_OUT) ? EPOLLOUT : 0u),
+        .data.u64 = tag,
+    };
+    if (epoll_ctl(ep->fd, EPOLL_CTL_MOD, s, &ev) == 0) return 0;
+    if (errno != ENOENT || epoll_ctl(ep->fd, EPOLL_CTL_ADD, s, &ev) != 0) return ps4_net_host_last_error();
+    return 0;
+}
+
+int ps4_net_host_epoll_remove(Ps4NetHostEpoll *ep, int s) {
+    return ps4_net_host_epoll_set(ep, s, 0, 0);
+}
+
+int ps4_net_host_epoll_wait(Ps4NetHostEpoll *ep, Ps4NetHostEvent *out, int cap, int64_t deadline_ns, int *count,
+                            bool *woken) {
+    struct epoll_event buf[PS4_NET_HOST_EPOLL_MAX_EVENTS];
+    if (cap > PS4_NET_HOST_EPOLL_MAX_EVENTS) cap = PS4_NET_HOST_EPOLL_MAX_EVENTS;
+    *count = 0;
+    *woken = false;
+    if (cap <= 0) return ORBIS_NET_EINVAL;
+    for (;;) {
+        const int n = epoll_wait(ep->fd, buf, cap, timeout_ms(deadline_ns));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return ps4_net_host_last_error();
+        }
+        for (int i = 0; i < n; i++) {
+            const uint64_t tag = buf[i].data.u64;
+            if (tag == PS4_NET_RESERVED_TAG) {
+                *woken = true;
+                continue;
+            }
+            const uint32_t r = buf[i].events;
+            uint32_t ev = 0;
+            if (r & EPOLLIN) ev |= PS4_NET_EV_IN;
+            if (r & EPOLLOUT) ev |= PS4_NET_EV_OUT;
+            if (r & (EPOLLHUP | EPOLLRDHUP)) ev |= PS4_NET_EV_HUP;
+            if (r & EPOLLERR) ev |= PS4_NET_EV_ERR;
+            out[*count].tag = tag;
+            out[*count].events = ev;
+            (*count)++;
+        }
+        if (n > 0 || expired(deadline_ns)) return 0;
+    }
+}
+#endif

@@ -156,8 +156,33 @@ Order:
    (9,926 and 5,431). Lifter allocations are unchanged (BenchmarkLiftAll). The runtime still
    reads the Mach-O section bounds (`recomp_runtime.c:967`): that is part of step 3. The macOS
    build itself cannot be tested on this machine.
-3. Linux implementations of the Mach APIs used on the hello_world path, in new files.
-   `MAP_FIXED_NOREPLACE`, host page size from `sysconf`.
+3. IN PROGRESS: Linux implementations of the Mach APIs. The host services sit behind
+   `core/ps4_os.h`/`ps4_os.c` (macOS branches call the same Mach/libdispatch/QoS functions as
+   before): ticks and timebase, absolute waits, monotonic condvar waits
+   (`pthread_cond_clockwait`), small locks, thread id/name/QoS (nice values on Linux), executable
+   path, tree removal, backtraces (`_Unwind_Backtrace` + `dladdr`), ucontext registers, a counted
+   semaphore, and thread suspension (Linux: a real-time signal whose handler waits on a futex
+   with every other signal blocked). The guest wake signal is `SIGRTMIN+4` on Linux because
+   Android's runtime blocks `SIGUSR1`. Also ported: ELF guest code bounds
+   (`__start_`/`__stop_recomp_guest`), direct memory aliasing (`memfd_create` + shared
+   `MAP_FIXED` mappings, released with `FALLOC_FL_PUNCH_HOLE`), the guest epoll on a native epoll,
+   socket differences (`sin_len`, `SO_LINGER`, `MSG_NOSIGNAL`, `IP_MTU_DISCOVER`), the quit pipe
+   that replaces the dispatch signal source, netctl hardware address (`AF_PACKET`) and default
+   gateway (netlink, any routing table, as Android keeps one per network), Linux `struct stat`
+   fields. Android builds need `-D_GNU_SOURCE` and API level 30 or higher.
+   Evidence: every runtime source that does not depend on a missing library passes NDK clang
+   `-fsyntax-only` (and the changed files `-Wall` without warnings); `tests/os_test` runs the
+   real `ps4_os.c` and `ps4_net_host.c` on the Fold7 (SM-F966B, Android API 37, from
+   `adb shell`): 45 of 45 checks pass, including suspension (no progress while stopped, pc inside
+   the spinning function, counted resumes, an exited thread fails fast), the wake signal, epoll
+   semantics and EPIPE without SIGPIPE. A negative control (suspension made a no-op, as the
+   upstream `#else` branch was) fails 7 checks. Not yet run on the device: direct memory
+   aliasing, the quit pipe, netctl (Android 11+ hides the hardware address from apps). The
+   macOS branches cannot be compiled on this machine. Still to port: the stall watchdog
+   (macOS only, diagnostics), `ps4_gnm_membudget.c` (`mach_vm_region`), `ps4_audioout.c`
+   timebase branches, and the modules that need libraries (AudioToolbox, CoreFoundation,
+   CommonCrypto, VideoToolbox, FFmpeg, FreeType, curl). Then `MAP_FIXED_NOREPLACE` for the
+   guest reservation.
 4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).
 5. Gate: both lines exact, the `sceKernelUsleep` gap measured (~2.0 s), the process alive in its
    final loop; a two-thread litmus test for the TSO barriers; a negative control (a deliberately

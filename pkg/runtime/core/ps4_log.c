@@ -19,7 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <pthread/qos.h>
+#include "ps4_os.h"
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -48,8 +48,8 @@ static void *log_drain_thread(void *arg) {
   LogStream *st = (LogStream *)arg;
   // Highest class: the thread is idle almost all the time, and a writer whose pipe fills up waits
   // for it, so it must not queue behind the job workers (user-initiated).
-  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-  pthread_setname_np("ps4-log");
+  ps4_os_set_qos(PS4_OS_QOS_INTERACTIVE);
+  ps4_os_set_thread_name("ps4-log");
   char *buf = malloc(LOG_CHUNK);
   int sink_ok = buf != NULL;
   for (;;) {

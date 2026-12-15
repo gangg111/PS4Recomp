@@ -157,7 +157,7 @@ typedef struct RecompThread {
   // signal, the guest signal mask, and what sigwait and sigsuspend sleep on.
   _Atomic uint32_t sig_pending[PS4_NSIG];
   _Atomic uint32_t sig_mask[4];
-  uint32_t sig_sema; // a Mach semaphore (shadPS4 signal_sema): signalled from signal handlers
+  struct ps4_os_sema *sig_sema; // (shadPS4 signal_sema): signalled from signal handlers
   _Atomic bool in_sigwait;
   _Atomic bool in_sigsuspend;
   _Atomic bool sigsuspend_interrupted;

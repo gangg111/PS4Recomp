@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
-#include <pthread/qos.h>
+#include "ps4_os.h"
 #include <errno.h>
 
 #define MAX_GNM_OWNERS    256
@@ -2576,7 +2576,7 @@ static void gnm_raise_submit_thread_qos(void) {
     done = 1;
     const char *e = getenv("PS4_GNM_CP_QOS");
     if (e && e[0] == '0') return;
-    int err = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    int err = ps4_os_set_qos(PS4_OS_QOS_INTERACTIVE);
     if (err != 0) {
         printf("[gnm] raising the submit thread to USER_INTERACTIVE failed: error %d\n", err);
         return;

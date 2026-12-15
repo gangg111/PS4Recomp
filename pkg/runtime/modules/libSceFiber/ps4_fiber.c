@@ -1,7 +1,7 @@
 #include "ps4_fiber.h"
 #include "ps4_threading.h"
 #include <errno.h>
-#include <mach/mach_time.h>
+#include "ps4_os.h"
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -159,14 +159,14 @@ static void baton_destroy(FiberBaton *b) {
 }
 
 static void baton_post(FiberBaton *b, int kind) {
-  const uint64_t t0 = mach_absolute_time();
+  const uint64_t t0 = ps4_os_ticks();
   pthread_mutex_lock(&b->mutex);
   b->ready = true;
   b->kind = (uint8_t)kind;
   b->post_t = t0;
   pthread_cond_signal(&b->cond);
   pthread_mutex_unlock(&b->mutex);
-  atomic_fetch_add_explicit(&g_fstat_post_ticks, mach_absolute_time() - t0, memory_order_relaxed);
+  atomic_fetch_add_explicit(&g_fstat_post_ticks, ps4_os_ticks() - t0, memory_order_relaxed);
 }
 
 static void baton_wait(FiberBaton *b) {
@@ -181,10 +181,10 @@ static void baton_wait(FiberBaton *b) {
   const uint64_t post_t = b->post_t;
   pthread_mutex_unlock(&b->mutex);
   if (kind == FSTAT_NONE) return;
-  uint64_t now = mach_absolute_time();
+  uint64_t now = ps4_os_ticks();
   if (g_fiber_extra_ticks) {
     const uint64_t until = now + g_fiber_extra_ticks;
-    while ((now = mach_absolute_time()) < until) {
+    while ((now = ps4_os_ticks()) < until) {
     }
   }
   const uint64_t dt = now - post_t;
@@ -196,8 +196,7 @@ static void baton_wait(FiberBaton *b) {
 }
 
 static void fiber_global_init(void) {
-  mach_timebase_info_data_t tb;
-  mach_timebase_info(&tb);
+  const ps4_os_timebase_t tb = ps4_os_timebase();
   g_ticks_per_us = 1000.0 * tb.denom / tb.numer;
   const char *e = getenv("PS4_FIBER_THREADS");
   g_fiber_threads = e && atoi(e) > 0;
@@ -511,9 +510,7 @@ static void *fiber_host_main(void *arg) {
 
   OrbisFiberObject *f = fiber_obj(h->fctx, h->guest_addr);
   if (f->name[0] != '\0') {
-#if defined(__APPLE__)
-    pthread_setname_np(f->name);
-#endif
+    ps4_os_set_thread_name(f->name);
   }
   fiber_call_entry(h, arg_on_run);
   return NULL;

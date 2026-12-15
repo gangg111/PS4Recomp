@@ -4,6 +4,7 @@
 
 #include "ps4_net_translate.h"
 #include "ps4_net_host.h"
+#include "ps4_os.h"
 
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -79,7 +80,9 @@ int ps4_net_to_host_sockaddr(const OrbisNetSockaddr *addr, uint32_t addrlen, str
         OrbisNetSockaddrIn in;
         memcpy(&in, addr, sizeof(in)); // may be unaligned
         struct sockaddr_in *host = (struct sockaddr_in *)out;
+#if PS4_OS_SOCKADDR_HAS_LEN
         host->sin_len = sizeof(*host);
+#endif
         host->sin_family = AF_INET;
         host->sin_port = in.sin_port;
         memcpy(&host->sin_addr, &in.sin_addr, sizeof(in.sin_addr));
@@ -91,7 +94,9 @@ int ps4_net_to_host_sockaddr(const OrbisNetSockaddr *addr, uint32_t addrlen, str
         OrbisNetSockaddrIn6 in6;
         memcpy(&in6, addr, sizeof(in6));
         struct sockaddr_in6 *host = (struct sockaddr_in6 *)out;
+#if PS4_OS_SOCKADDR_HAS_LEN
         host->sin6_len = sizeof(*host);
+#endif
         host->sin6_family = AF_INET6;
         host->sin6_port = in6.sin6_port;
         host->sin6_flowinfo = in6.sin6_flowinfo;
@@ -110,7 +115,9 @@ int ps4_net_to_host_sockaddr(const OrbisNetSockaddr *addr, uint32_t addrlen, str
         memcpy(host->sun_path, path, path_len);
         host->sun_path[path_len] = '\0';
         *out_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len + 1);
+#if PS4_OS_SOCKADDR_HAS_LEN
         host->sun_len = (uint8_t)*out_len;
+#endif
         return 0;
     }
     default:
@@ -222,8 +229,8 @@ bool ps4_net_to_host_option(int level, int name, Ps4NetHostOption *out) {
             *out = (Ps4NetHostOption){SOL_SOCKET, SO_RCVLOWAT, PS4_NET_OPT_INT};
             return true;
         case ORBIS_NET_SO_LINGER:
-            // Darwin's SO_LINGER counts clock ticks; SO_LINGER_SEC is the BSD one.
-            *out = (Ps4NetHostOption){SOL_SOCKET, SO_LINGER_SEC, PS4_NET_OPT_LINGER};
+            // in seconds, as the BSD SO_LINGER (PS4_OS_SO_LINGER_SECONDS)
+            *out = (Ps4NetHostOption){SOL_SOCKET, PS4_OS_SO_LINGER_SECONDS, PS4_NET_OPT_LINGER};
             return true;
         default:
             return false;

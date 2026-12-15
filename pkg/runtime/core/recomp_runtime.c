@@ -23,6 +23,10 @@
 #if defined(__arm64__) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#include "ps4_os.h"
+#if !defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
 recomp_fn_t **g_dispatch_l1[DISPATCH_LEVEL_SIZE] = {0};
 _Thread_local GuestContext *g_current_ctx = NULL;
@@ -50,10 +54,9 @@ int ps4_host_crashing(void) { return g_crashing; }
 static void crash_report_source(int sig, const siginfo_t *si, const void *ucontext) {
   char name[64] = "";
   pthread_getname_np(pthread_self(), name, sizeof name);
-  uint64_t tid = 0;
-  pthread_threadid_np(NULL, &tid);
+  const uint64_t tid = ps4_os_thread_id();
   fprintf(stderr, "Signal %d on host thread %llu '%s'%s\n", sig, (unsigned long long)tid, name,
-          pthread_main_np() ? " (the main thread)" : "");
+          ps4_os_is_main_thread() ? " (the main thread)" : "");
 #if defined(__APPLE__) && defined(__arm64__)
   const arm_exception_state64_t *es = &((const ucontext_t *)ucontext)->uc_mcontext->__es;
   const uint32_t esr = es->__esr;
@@ -82,7 +85,7 @@ static void crash_report_source(int sig, const siginfo_t *si, const void *uconte
   }
 #else
   (void)ucontext;
-  fprintf(stderr, "Cause: si_code %d, si_pid %d\n", si->si_code, (int)si->si_pid);
+  fprintf(stderr, "Cause: si_code %d, si_pid %d, si_addr %p\n", si->si_code, (int)si->si_pid, si->si_addr);
 #endif
 }
 
@@ -102,6 +105,20 @@ static void crash_report_host_registers(const void *ucontext) {
   }
   fprintf(stderr, "\nfp=0x%llx lr=0x%llx sp=0x%llx\n", (unsigned long long)state->__fp,
           (unsigned long long)state->__lr, (unsigned long long)state->__sp);
+#elif defined(__linux__) && defined(__aarch64__)
+  const ucontext_t *uc = (const ucontext_t *)ucontext;
+  const uint64_t pc = uc->uc_mcontext.pc;
+  Dl_info di;
+  const int named = dladdr((void *)pc, &di) && di.dli_sname;
+  fprintf(stderr, "Host PC: 0x%llx (ARM64)%s%s", (unsigned long long)pc, named ? " " : "", named ? di.dli_sname : "");
+  if (named) fprintf(stderr, "+0x%llx", (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_saddr));
+  fprintf(stderr, "\n");
+  for (int i = 0; i < 29; i++) {
+    fprintf(stderr, "x%d=0x%llx ", i, (unsigned long long)uc->uc_mcontext.regs[i]);
+    if ((i + 1) % 4 == 0) fprintf(stderr, "\n");
+  }
+  fprintf(stderr, "\nfp=0x%llx lr=0x%llx sp=0x%llx\n", (unsigned long long)uc->uc_mcontext.regs[29],
+          (unsigned long long)uc->uc_mcontext.regs[30], (unsigned long long)uc->uc_mcontext.sp);
 #else
   (void)ucontext;
 #endif
@@ -167,19 +184,18 @@ static void crash_handler(int sig, siginfo_t *si, void *ucontext) {
       }
       fprintf(stderr, "\n");
     }
-#if defined(__APPLE__) && defined(__arm64__)
-    arm_thread_state64_t *state = (arm_thread_state64_t *)&(((ucontext_t *)ucontext)->uc_mcontext->__ss);
-    if (recomp_pc_in_guest_code(state->__pc)) {
+    const uint64_t *x = ps4_os_uc_x(ucontext);
+    const uint64_t host_pc = ps4_os_uc_pc(ucontext);
+    if (x && recomp_pc_in_guest_code(host_pc)) {
       // The registers above are what the last shim call stored; in guest code the pinned host
       // registers are the live guest registers (contract at recomp_enter_guest).
       Dl_info di;
-      const int named = dladdr((void *)state->__pc, &di) && di.dli_sname;
-      const uint64_t *x = state->__x;
+      const int named = dladdr((void *)host_pc, &di) && di.dli_sname;
       fprintf(stderr,
               "In recompiled guest code (%s+0x%llx); live guest registers:\n"
               "RSP=0x%llx RBP=0x%llx RAX=0x%llx RBX=0x%llx RCX=0x%llx RDX=0x%llx RSI=0x%llx RDI=0x%llx\n"
               "R8=0x%llx R9=0x%llx R10=0x%llx R11=0x%llx R12=0x%llx R13=0x%llx R14=0x%llx R15=0x%llx FS=0x%llx\n",
-              named ? di.dli_sname : "?", named ? (unsigned long long)(state->__pc - (uint64_t)(uintptr_t)di.dli_saddr) : 0ULL,
+              named ? di.dli_sname : "?", named ? (unsigned long long)(host_pc - (uint64_t)(uintptr_t)di.dli_saddr) : 0ULL,
               (unsigned long long)x[26], (unsigned long long)x[25], (unsigned long long)x[19], (unsigned long long)x[20],
               (unsigned long long)x[21], (unsigned long long)x[22], (unsigned long long)x[23], (unsigned long long)x[24],
               (unsigned long long)x[8], (unsigned long long)x[9], (unsigned long long)x[10], (unsigned long long)x[11],
@@ -197,23 +213,16 @@ static void crash_handler(int sig, siginfo_t *si, void *ucontext) {
         fprintf(stderr, "\n");
       }
     }
-#endif
     crash_report_source(sig, si, ucontext);
     crash_report_host_registers(ucontext);
-    void *callstack[64];
-    int frames = backtrace(callstack, 64);
-    fprintf(stderr, "Call stack (%d frames):\n", frames);
-    backtrace_symbols_fd(callstack, frames, 2);
+    ps4_os_backtrace_fd(2);
   } else {
     fprintf(stderr,
             "\nFATAL: Signal %d at host address %p (no guest context)\n", sig,
             si->si_addr);
     crash_report_source(sig, si, ucontext);
     crash_report_host_registers(ucontext);
-    void *callstack[64];
-    int frames = backtrace(callstack, 64);
-    fprintf(stderr, "Call stack (%d frames):\n", frames);
-    backtrace_symbols_fd(callstack, frames, 2);
+    ps4_os_backtrace_fd(2);
   }
   fflush(stderr);
   exit(1);
@@ -971,9 +980,13 @@ bool recomp_pc_in_guest_code(uint64_t pc) {
   return pc >= (uint64_t)(uintptr_t)g_recomp_guest_text_start && pc < (uint64_t)(uintptr_t)g_recomp_guest_text_end;
 }
 #else
+// Bounds of the recomp_guest section, which the ELF linker defines for a section whose name is a
+// C identifier (weak: absent when there is no guest code, as in host tests).
+extern const char __start_recomp_guest[] __attribute__((weak));
+extern const char __stop_recomp_guest[] __attribute__((weak));
+
 bool recomp_pc_in_guest_code(uint64_t pc) {
-  (void)pc;
-  return false;
+  return pc >= (uint64_t)(uintptr_t)__start_recomp_guest && pc < (uint64_t)(uintptr_t)__stop_recomp_guest;
 }
 #endif
 
@@ -1216,8 +1229,10 @@ uint64_t recomp_vm_alloc_named_aligned(GuestContext *ctx, size_t size,
   if (alignment < 16384)
     alignment = 16384;
 #else
-  if (alignment < 4096)
-    alignment = 4096;
+  // the host page size: 4 KiB or 16 KiB on Android
+  const size_t host_page = (size_t)sysconf(_SC_PAGESIZE);
+  if (alignment < host_page)
+    alignment = host_page;
 #endif
   GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
   size_t aligned_size = (size + alignment - 1) & ~(alignment - 1);
@@ -2060,7 +2075,7 @@ void recomp_unsupported_instruction(uint64_t rip, uint64_t fn_entry, const char 
 
 static _Atomic uint64_t g_hitch_ns[PS4_HITCH_KINDS];
 
-uint64_t ps4_hitch_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+uint64_t ps4_hitch_now_ns(void) { return ps4_os_uptime_ns(); }
 
 void ps4_hitch_add_ns(int kind, uint64_t ns) {
   if ((unsigned)kind < PS4_HITCH_KINDS) atomic_fetch_add_explicit(&g_hitch_ns[kind], ns, memory_order_relaxed);
@@ -2151,7 +2166,7 @@ static void *user_quit_thread(void *arg) {
 }
 
 void ps4_host_quit_user(int code) {
-  const bool main_thread = pthread_main_np() != 0;
+  const bool main_thread = ps4_os_is_main_thread();
   if (atomic_exchange(&g_user_quit, true)) {
     if (main_thread) return; // the quit is under way on its own thread
     for (;;) pause();

@@ -13,10 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
 #include <libgen.h>
-#include <mach-o/dyld.h>
-#endif
+#include "ps4_os.h"
 
 static char *g_app_root = NULL;
 static pthread_mutex_t g_vfs_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -53,18 +51,18 @@ static char *discover_app_root(const char *hint, bool force_hint) {
     return strdup(hint);
   }
 
-#if defined(__APPLE__)
-  // 2. Check if running inside macOS .app bundle: <exe_dir>/../SharedSupport or Resources
+  // 2. The executable's directory; inside a macOS .app bundle also <exe_dir>/../SharedSupport
+  // or Resources
   char exec_path[1024] = {0};
-  uint32_t size = sizeof(exec_path);
   char exe_dir_buf[1024] = {0};
   char *exe_dir = NULL;
-  if (_NSGetExecutablePath(exec_path, &size) == 0) {
+  if (ps4_os_executable_path(exec_path, sizeof(exec_path)) == 0) {
     char canonical_exec[1024];
     if (realpath(exec_path, canonical_exec) != NULL) {
       strncpy(exe_dir_buf, canonical_exec, sizeof(exe_dir_buf) - 1);
       exe_dir = dirname(exe_dir_buf);
 
+#if defined(__APPLE__)
       // Check inside macOS .app bundle: <exe_dir>/../SharedSupport
       char test_path[1024];
       snprintf(test_path, sizeof(test_path), "%s/../SharedSupport", exe_dir);
@@ -80,9 +78,9 @@ static char *discover_app_root(const char *hint, bool force_hint) {
           access(canonical_res, F_OK) == 0) {
         return strdup(canonical_res);
       }
+#endif
     }
   }
-#endif
 
   // 3. Check compile-time hint if provided and contains valid game assets/markers
   if (hint && *hint && access(hint, F_OK) == 0) {
@@ -105,7 +103,6 @@ static char *discover_app_root(const char *hint, bool force_hint) {
     }
   }
 
-#if defined(__APPLE__)
   if (exe_dir) {
     char test_path[1024];
     char canonical_res[1024];
@@ -148,7 +145,6 @@ static char *discover_app_root(const char *hint, bool force_hint) {
       cur[sizeof(cur) - 1] = '\0';
     }
   }
-#endif
 
   // 4. Check current working directory ./assets or ./Media
   if (access("assets", F_OK) == 0 || access("Media", F_OK) == 0) {

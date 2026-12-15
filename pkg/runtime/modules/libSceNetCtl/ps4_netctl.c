@@ -18,8 +18,14 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#if defined(__APPLE__)
 #include <net/if_dl.h>
 #include <net/route.h>
+#else
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <netpacket/packet.h>
+#endif
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -64,7 +70,9 @@ static bool local_ip(struct in_addr *out) {
     if (fd < 0) return false;
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
+#if defined(__APPLE__)
     sa.sin_len = sizeof(sa);
+#endif
     sa.sin_family = AF_INET;
     sa.sin_port = htons(80);
     sa.sin_addr.s_addr = inet_addr("1.1.1.1");
@@ -93,6 +101,7 @@ static bool interface_of(struct in_addr ip, struct in_addr *netmask, uint8_t mac
     if (found && mac) {
         found = false;
         for (struct ifaddrs *p = ifap; p; p = p->ifa_next) {
+#if defined(__APPLE__)
             if (p->ifa_addr && p->ifa_addr->sa_family == AF_LINK && strcmp(p->ifa_name, name) == 0) {
                 const struct sockaddr_dl *sdl = (const struct sockaddr_dl *)p->ifa_addr;
                 if (sdl->sdl_alen == ORBIS_NET_ETHER_ADDR_LEN) {
@@ -101,12 +110,24 @@ static bool interface_of(struct in_addr ip, struct in_addr *netmask, uint8_t mac
                 }
                 break;
             }
+#else
+            // Android 11 and later leave the AF_PACKET entries out for apps: no address then.
+            if (p->ifa_addr && p->ifa_addr->sa_family == AF_PACKET && strcmp(p->ifa_name, name) == 0) {
+                const struct sockaddr_ll *sll = (const struct sockaddr_ll *)(const void *)p->ifa_addr;
+                if (sll->sll_halen == ORBIS_NET_ETHER_ADDR_LEN) {
+                    memcpy(mac, sll->sll_addr, ORBIS_NET_ETHER_ADDR_LEN);
+                    found = true;
+                }
+                break;
+            }
+#endif
         }
     }
     freeifaddrs(ifap);
     return found;
 }
 
+#if defined(__APPLE__)
 // The IPv4 default gateway, asked from the routing socket (shadPS4 RetrieveDefaultGateway on
 // macOS: RTM_GET for 0.0.0.0/0, the RTA_GATEWAY address of the answer).
 static bool default_gateway(struct in_addr *out) {
@@ -159,6 +180,95 @@ static bool default_gateway(struct in_addr *out) {
     }
     return false;
 }
+#else
+// The index of the interface that holds `ip`, 0 when none does.
+static unsigned interface_index_of(struct in_addr ip) {
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0) return 0;
+    unsigned index = 0;
+    for (struct ifaddrs *p = ifap; p; p = p->ifa_next) {
+        if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET &&
+            ((const struct sockaddr_in *)(const void *)p->ifa_addr)->sin_addr.s_addr == ip.s_addr) {
+            index = if_nametoindex(p->ifa_name);
+            break;
+        }
+    }
+    freeifaddrs(ifap);
+    return index;
+}
+
+// The IPv4 default gateway on Linux: the RTA_GATEWAY of a 0.0.0.0/0 route, from a NETLINK_ROUTE
+// dump of the IPv4 routes. Android keeps a routing table per network rather than using the main
+// one, so every table counts; the route out of the interface that reaches the Internet
+// (local_ip) wins over the others.
+static bool default_gateway(struct in_addr *out) {
+    struct in_addr ip;
+    const unsigned want_oif = local_ip(&ip) ? interface_index_of(ip) : 0;
+    const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return false;
+    const struct timeval timeout = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+    struct {
+        struct nlmsghdr h;
+        struct rtmsg r;
+    } req;
+    memset(&req, 0, sizeof(req));
+    static int seq;
+    const uint32_t my_seq = (uint32_t)__atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);
+    req.h.nlmsg_len = NLMSG_LENGTH(sizeof(struct rtmsg));
+    req.h.nlmsg_type = RTM_GETROUTE;
+    req.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.h.nlmsg_seq = my_seq;
+    req.r.rtm_family = AF_INET;
+    if (send(fd, &req, req.h.nlmsg_len, 0) < 0) {
+        close(fd);
+        return false;
+    }
+    bool found = false, exact = false, done = false;
+    uint32_t buf[2048]; // aligned for nlmsghdr
+    while (!done && !exact) {
+        const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        int left = (int)n;
+        for (const struct nlmsghdr *h = (const struct nlmsghdr *)(const void *)buf; NLMSG_OK(h, left);
+             h = NLMSG_NEXT(h, left)) {
+            if (h->nlmsg_seq != my_seq) continue;
+            if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+                done = true;
+                break;
+            }
+            if (h->nlmsg_type != RTM_NEWROUTE) continue;
+            const struct rtmsg *r = (const struct rtmsg *)NLMSG_DATA(h);
+            if (r->rtm_family != AF_INET || r->rtm_dst_len != 0 || r->rtm_type != RTN_UNICAST) continue;
+            struct in_addr gw;
+            bool has_gw = false;
+            unsigned oif = 0;
+            int alen = (int)RTM_PAYLOAD(h);
+            for (const struct rtattr *at = RTM_RTA(r); RTA_OK(at, alen); at = RTA_NEXT(at, alen)) {
+                if (at->rta_type == RTA_GATEWAY && RTA_PAYLOAD(at) == sizeof(struct in_addr)) {
+                    memcpy(&gw, RTA_DATA(at), sizeof(gw));
+                    has_gw = true;
+                } else if (at->rta_type == RTA_OIF && RTA_PAYLOAD(at) == sizeof(uint32_t)) {
+                    memcpy(&oif, RTA_DATA(at), sizeof(uint32_t));
+                }
+            }
+            if (!has_gw) continue;
+            if (want_oif != 0 && oif == want_oif) {
+                *out = gw;
+                found = exact = true;
+                break;
+            }
+            if (!found) {
+                *out = gw; // the first default route, unless the interface's own comes
+                found = true;
+            }
+        }
+    }
+    close(fd);
+    return found;
+}
+#endif
 
 static void put_addr(char dst[ORBIS_NET_CTL_IPV4_ADDR_STR_LEN], struct in_addr a) {
     inet_ntop(AF_INET, &a, dst, ORBIS_NET_CTL_IPV4_ADDR_STR_LEN);

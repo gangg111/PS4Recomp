@@ -28,7 +28,7 @@ static inline uint64_t ps4_vblank_ticks_at(uint64_t epoch_ns, uint64_t now_ns) {
     return now_ns <= epoch_ns ? 0 : (now_ns - epoch_ns) * PS4_VBLANK_HZ / 1000000000ull;
 }
 
-// Monotonic host time in nanoseconds (the clock mach_wait_until sleeps on).
+// Monotonic host time in nanoseconds (the clock ps4_os_wait_until sleeps on).
 uint64_t ps4_vblank_now_ns(void);
 // The process's vblank epoch: the host time of the first call (shared by every caller).
 uint64_t ps4_vblank_epoch_ns(void);

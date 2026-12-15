@@ -2,6 +2,7 @@
 
 #include "ps4_zlib.h"
 #include "../../core/recomp_context.h"
+#include "../../core/ps4_os.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -58,9 +59,7 @@ void *guest_ptr(const GuestContext *ctx, uint64_t addr, size_t size) {
 }
 
 void zlib_task_thread(void) {
-#ifdef __APPLE__
-    pthread_setname_np("ps4:ZlibTaskThread");
-#endif
+    ps4_os_set_thread_name("ps4:ZlibTaskThread");
     while (true) {
         InflateTask task;
         {

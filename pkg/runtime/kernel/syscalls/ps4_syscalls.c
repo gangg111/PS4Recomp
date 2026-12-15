@@ -19,6 +19,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -783,12 +784,12 @@ struct ps4_stat {
   uint32_t st_uid;          // 0x0C
   uint32_t st_gid;          // 0x10
   uint32_t st_rdev;         // 0x14
-  int64_t st_atime_sec;     // 0x18
-  int64_t st_atime_nsec;    // 0x20
-  int64_t st_mtime_sec;     // 0x28
-  int64_t st_mtime_nsec;    // 0x30
-  int64_t st_ctime_sec;     // 0x38
-  int64_t st_ctime_nsec;    // 0x40
+  int64_t st_atim_sec;     // 0x18
+  int64_t st_atim_nsec;    // 0x20
+  int64_t st_mtim_sec;     // 0x28
+  int64_t st_mtim_nsec;    // 0x30
+  int64_t st_ctim_sec;     // 0x38
+  int64_t st_ctim_nsec;    // 0x40
   int64_t st_size;          // 0x48
   int64_t st_blocks;        // 0x50
   uint32_t st_blksize;      // 0x58
@@ -828,27 +829,29 @@ static void fill_ps4_stat(struct ps4_stat *gst, const struct stat *st) {
   gst->st_gid = (uint32_t)st->st_gid;
   gst->st_rdev = (uint32_t)st->st_rdev;
 #if defined(__APPLE__)
-  gst->st_atime_sec = (int64_t)st->st_atimespec.tv_sec;
-  gst->st_atime_nsec = (int64_t)st->st_atimespec.tv_nsec;
-  gst->st_mtime_sec = (int64_t)st->st_mtimespec.tv_sec;
-  gst->st_mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
-  gst->st_ctime_sec = (int64_t)st->st_ctimespec.tv_sec;
-  gst->st_ctime_nsec = (int64_t)st->st_ctimespec.tv_nsec;
+  gst->st_atim_sec = (int64_t)st->st_atimespec.tv_sec;
+  gst->st_atim_nsec = (int64_t)st->st_atimespec.tv_nsec;
+  gst->st_mtim_sec = (int64_t)st->st_mtimespec.tv_sec;
+  gst->st_mtim_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+  gst->st_ctim_sec = (int64_t)st->st_ctimespec.tv_sec;
+  gst->st_ctim_nsec = (int64_t)st->st_ctimespec.tv_nsec;
   gst->st_birthtim_sec = (int64_t)st->st_birthtimespec.tv_sec;
   gst->st_birthtim_nsec = (int64_t)st->st_birthtimespec.tv_nsec;
 #else
-  gst->st_atime_sec = (int64_t)st->st_atim.tv_sec;
-  gst->st_atime_nsec = (int64_t)st->st_atim.tv_nsec;
-  gst->st_mtime_sec = (int64_t)st->st_mtim.tv_sec;
-  gst->st_mtime_nsec = (int64_t)st->st_mtim.tv_nsec;
-  gst->st_ctime_sec = (int64_t)st->st_ctim.tv_sec;
-  gst->st_ctime_nsec = (int64_t)st->st_ctim.tv_nsec;
+  gst->st_atim_sec = (int64_t)st->st_atim.tv_sec;
+  gst->st_atim_nsec = (int64_t)st->st_atim.tv_nsec;
+  gst->st_mtim_sec = (int64_t)st->st_mtim.tv_sec;
+  gst->st_mtim_nsec = (int64_t)st->st_mtim.tv_nsec;
+  gst->st_ctim_sec = (int64_t)st->st_ctim.tv_sec;
+  gst->st_ctim_nsec = (int64_t)st->st_ctim.tv_nsec;
 #endif
   gst->st_size = (int64_t)st->st_size;
   gst->st_blocks = (int64_t)st->st_blocks;
   gst->st_blksize = (uint32_t)st->st_blksize;
+#if defined(__APPLE__)
   gst->st_flags = (uint32_t)st->st_flags;
   gst->st_gen = (uint32_t)st->st_gen;
+#endif // Linux has neither: file flags and generation stay 0
   gst->st_lspare = 0;
 }
 

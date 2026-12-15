@@ -5,6 +5,7 @@
 
 #include "ps4_net_resolver.h"
 #include "ps4_net_core.h"
+#include "ps4_os.h"
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -197,7 +198,9 @@ static int32_t reverse_lookup(Lookup *l) {
     if (!is_online()) return ORBIS_NET_ERROR_RESOLVER_ENODNS;
     struct sockaddr_in in;
     memset(&in, 0, sizeof(in));
+#if PS4_OS_SOCKADDR_HAS_LEN
     in.sin_len = sizeof(in);
+#endif
     in.sin_family = AF_INET;
     in.sin_addr.s_addr = l->address;
     switch (getnameinfo((const struct sockaddr *)&in, sizeof(in), l->name, sizeof(l->name), NULL, 0, NI_NAMEREQD)) {

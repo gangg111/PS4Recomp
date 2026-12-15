@@ -10,6 +10,9 @@
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 typedef struct DirectMemBlock {
@@ -27,8 +30,9 @@ static pthread_mutex_t g_direct_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 // ---------------------------------------------------------------------------------
 // Physical backing for direct memory. Every direct-memory page lives at
-// g_phys_base + physAddr (a lazily committed host region); sceKernelMapDirectMemory
-// aliases guest virtual ranges onto it (mach_vm_remap, shared), so the same physical
+// physAddr of a lazily committed host object: on macOS the region at g_phys_base, on Linux
+// the memory file g_phys_fd. sceKernelMapDirectMemory aliases guest virtual ranges onto it
+// (macOS: mach_vm_remap, shared; Linux: a shared mapping of the file), so the same physical
 // pages can be mapped at several guest addresses, unmapped and re-mapped elsewhere
 // with their contents intact (Naughty Dog's memory linearizer relies on this).
 // ---------------------------------------------------------------------------------
@@ -40,20 +44,44 @@ typedef struct DirectMapping {
 } DirectMapping;
 
 static DirectMapping *g_dmaps = NULL; // protected by g_direct_mutex
+#if defined(__APPLE__)
 static uint8_t *g_phys_base = NULL;
+#else
+static int g_phys_fd = -1;
+#endif
 static size_t g_phys_size = 0;
+
+// Whether direct memory is backed by aliasable physical pages.
+static bool dm_phys_ready(void) {
+#if defined(__APPLE__)
+    return g_phys_base != NULL;
+#else
+    return g_phys_fd >= 0;
+#endif
+}
 
 void ps4_gnm_guest_remapped(uint64_t addr, uint64_t size) __attribute__((weak));
 
 static void dm_phys_init(void) {
-    if (g_phys_base || getenv("PS4_NO_PHYS_ALIAS")) return;
+    if (dm_phys_ready() || getenv("PS4_NO_PHYS_ALIAS")) return;
     size_t sz = 128ULL << 30; // virtual only; pages are committed on first touch
+#if defined(__APPLE__)
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (p == MAP_FAILED) {
         fprintf(stderr, "[ps4-mem] WARNING: cannot reserve physical backing (%d); direct memory aliasing disabled\n", errno);
         return;
     }
     g_phys_base = (uint8_t *)p;
+#else
+    // A sparse memory file: no address space and no memory until pages are touched.
+    const int fd = memfd_create("ps4-phys", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, (off_t)sz) != 0) {
+        fprintf(stderr, "[ps4-mem] WARNING: cannot create physical backing (%d); direct memory aliasing disabled\n", errno);
+        if (fd >= 0) close(fd);
+        return;
+    }
+    g_phys_fd = fd;
+#endif
     g_phys_size = sz;
 }
 
@@ -87,8 +115,27 @@ static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len
     if (ps4_gnm_guest_remapped) ps4_gnm_guest_remapped(vaddr, len);
     return 0;
 #else
-    (void)ctx; (void)vaddr; (void)phys; (void)len;
-    return -1;
+    GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
+    if (g_phys_fd < 0 || ((vaddr | phys | len) & 0x3fffULL) || phys + len > g_phys_size || vaddr + len > proc->mem_size)
+        return -1;
+    void *p;
+    PS4_HITCH_TIMED(PS4_HITCH_VM, p = mmap(proc->mem_base + vaddr, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED,
+                                           g_phys_fd, (off_t)phys));
+    if (p == MAP_FAILED) {
+        fprintf(stderr, "[ps4-mem] mmap(va=0x%llx phys=0x%llx len=0x%zx) of the physical backing failed: %d\n",
+                (unsigned long long)vaddr, (unsigned long long)phys, len, errno);
+        return -1;
+    }
+    DirectMapping *m = (DirectMapping *)calloc(1, sizeof(*m));
+    if (m) {
+        m->vaddr = vaddr;
+        m->size = len;
+        m->phys = phys;
+        m->next = g_dmaps;
+        g_dmaps = m;
+    }
+    if (ps4_gnm_guest_remapped) ps4_gnm_guest_remapped(vaddr, len);
+    return 0;
 #endif
 }
 
@@ -320,11 +367,8 @@ int sceKernelAllocateDirectMemory(off_t searchStart, off_t searchEnd, size_t len
     fflush(stdout);
 
     if (!physAddrOut || length == 0 || searchStart < 0 || searchEnd < 0) return 0x80020016; // ORBIS_KERNEL_ERROR_EINVAL
-#if defined(__APPLE__)
+    // The PS4 page is 16 KiB, and physical aliasing (dm_alias) maps whole 16 KiB pages.
     if (alignment < 16384) alignment = 16384;
-#else
-    if (alignment == 0) alignment = 4096;
-#endif
     const size_t aligned_len = (length + alignment - 1) & ~(alignment - 1);
     if (searchEnd <= searchStart || (size_t)(searchEnd - searchStart) < aligned_len)
         return 0x80020023; // ORBIS_KERNEL_ERROR_EAGAIN
@@ -393,11 +437,8 @@ int sceKernelAllocateDirectMemory(off_t searchStart, off_t searchEnd, size_t len
 
 int sceKernelMapDirectMemory(GuestContext *ctx, void **addrInOut, size_t length, int prot, int flags, off_t physAddr, size_t alignment) {
     if (!ctx || !addrInOut || length == 0) return 0x80020016; // ORBIS_KERNEL_ERROR_EINVAL
-#if defined(__APPLE__)
+    // The PS4 page is 16 KiB, and physical aliasing (dm_alias) maps whole 16 KiB pages.
     if (alignment < 16384) alignment = 16384;
-#else
-    if (alignment == 0) alignment = 4096;
-#endif
     // The length rounds to the 16 KiB page, not to the alignment: rounding it to the alignment (64 KiB by
     // default) made a fixed 16 KiB request replace 64 KiB and unmap live neighbouring pages. The alignment
     // only places non-fixed requests.
@@ -453,7 +494,7 @@ int sceKernelMapDirectMemory(GuestContext *ctx, void **addrInOut, size_t length,
 
     found->mapped_guest_vaddr = vaddr;
     *addrInOut = (void *)vaddr;
-    if (dm_alias(ctx, vaddr, (uint64_t)physAddr, (length + 0x3fffULL) & ~0x3fffULL) != 0 && g_phys_base) {
+    if (dm_alias(ctx, vaddr, (uint64_t)physAddr, (length + 0x3fffULL) & ~0x3fffULL) != 0 && dm_phys_ready()) {
         fprintf(stderr, "[ps4-mem] WARNING: direct mapping 0x%llx (phys 0x%llx) is not physically aliased\n",
                 (unsigned long long)vaddr, (unsigned long long)physAddr);
     }
@@ -540,10 +581,16 @@ static int dm_release(GuestContext *ctx, off_t physAddr, size_t length, bool che
     for (DirectMemBlock *b = g_direct_blocks; b; b = b->next) {
         if (b->phys_offset >= start && b->phys_offset < end && !b->is_free) {
             // Fresh pages give the memory back to the host (madvise(MADV_DONTNEED) does not on
-            // macOS). No guest range maps them any more.
+            // macOS; on Linux a hole punched in the memory file frees its pages). No guest range
+            // maps them any more.
+#if defined(__APPLE__)
             if (g_phys_base && (uint64_t)b->phys_offset + b->size <= g_phys_size &&
                 mmap(g_phys_base + b->phys_offset, b->size, PROT_READ | PROT_WRITE,
                      MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED)
+#else
+            if (g_phys_fd >= 0 && (uint64_t)b->phys_offset + b->size <= g_phys_size &&
+                fallocate(g_phys_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, b->phys_offset, (off_t)b->size) != 0)
+#endif
                 fprintf(stderr, "[ps4-mem] ERROR: cannot release direct memory 0x%llx+0x%zx: %d\n",
                         (unsigned long long)b->phys_offset, b->size, errno);
             b->is_free = 1;

@@ -29,7 +29,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
 #include <sys/event.h>
+#else
+#include <sys/epoll.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -90,7 +94,12 @@ static void queue_put(Equeue *q) {
 static int queue_create(const char *name) {
     Equeue *q = calloc(1, sizeof *q);
     if (!q) return -ENOMEM;
+    // A kernel queue descriptor only reserves the handle number: the queue itself lives here.
+#if defined(__APPLE__)
     q->id = kqueue();
+#else
+    q->id = epoll_create1(EPOLL_CLOEXEC);
+#endif
     if (q->id < 0) {
         const int e = errno;
         free(q);

@@ -9,10 +9,8 @@
 #include <string.h>
 #include <sys/time.h>
 #include <errno.h>
-#include <uuid/uuid.h>
 #if defined(__APPLE__)
-#include <mach/mach.h>
-#include <mach/mach_time.h>
+#include <uuid/uuid.h>
 #endif
 
 int32_t sceKernelGetCurrentCpu(void) {
@@ -170,9 +168,18 @@ void shim_sceKernelGetSystemSwVersion(GuestContext *ctx) {
 
 int32_t sceKernelUuidCreate(void *uuid) {
     if (!uuid) return 0x80020016; // ORBIS_KERNEL_ERROR_EINVAL
+#if defined(__APPLE__)
     uuid_t u;
     uuid_generate(u);
     memcpy(uuid, u, sizeof(u));
+#else
+    // a random (version 4, RFC 4122 variant) UUID, as uuid_generate makes on macOS
+    uint8_t u[16];
+    arc4random_buf(u, sizeof(u));
+    u[6] = (uint8_t)((u[6] & 0x0f) | 0x40);
+    u[8] = (uint8_t)((u[8] & 0x3f) | 0x80);
+    memcpy(uuid, u, sizeof(u));
+#endif
     return 0;
 }
 

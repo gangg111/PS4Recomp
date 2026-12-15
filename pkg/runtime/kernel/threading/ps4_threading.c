@@ -33,10 +33,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <mach/mach.h>
-#include <pthread/qos.h>
-#endif
+#include "ps4_os.h"
 
 #define ORBIS_KERNEL_ERROR_ESRCH 0x80020003u
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4 // shadPS4 PthreadDestructorIterations
@@ -125,14 +122,11 @@ static void thread_init_locks(RecompThread *t) {
   pthread_cond_init(&t->join_wait_cv, NULL);
   pthread_mutex_init(&t->cancel_lk, NULL);
   atomic_store_explicit(&t->cancel_enable, true, memory_order_relaxed);
-#if defined(__APPLE__)
-  semaphore_t sema = MACH_PORT_NULL;
-  if (semaphore_create(mach_task_self(), &sema, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {
-    fprintf(stderr, "[ps4-threading] semaphore_create failed\n");
+  t->sig_sema = ps4_os_sema_create();
+  if (!t->sig_sema) {
+    fprintf(stderr, "[ps4-threading] creating the signal semaphore failed\n");
     abort();
   }
-  t->sig_sema = sema;
-#endif
 }
 
 static void thread_free(RecompThread *t) {
@@ -145,9 +139,7 @@ static void thread_free(RecompThread *t) {
   pthread_mutex_destroy(&t->join_wait_mutex);
   pthread_cond_destroy(&t->join_wait_cv);
   pthread_mutex_destroy(&t->cancel_lk);
-#if defined(__APPLE__)
-  semaphore_destroy(mach_task_self(), (semaphore_t)t->sig_sema);
-#endif
+  ps4_os_sema_destroy(t->sig_sema);
   free(t);
 }
 
@@ -622,21 +614,19 @@ void ps4_thread_cleanup_pop_host(PthreadCleanupEntry *e) {
   if (t && t->cleanup_stack == e) t->cleanup_stack = e->next;
 }
 
-#if defined(__APPLE__)
 static void guest_worker_apply_qos(const char *name) {
   static const char kPrefix[] = "NdJobWorkerThread";
   if (strncmp(name, kPrefix, sizeof kPrefix - 1) != 0) return;
   const char *e = getenv("PS4_GUEST_WORKER_QOS");
   if (!e || !e[0]) e = "initiated";
   if (strcmp(e, "default") == 0) return;
-  qos_class_t cls;
-  if (strcmp(e, "utility") == 0) cls = QOS_CLASS_UTILITY;
-  else if (strcmp(e, "initiated") == 0) cls = QOS_CLASS_USER_INITIATED;
-  else if (strcmp(e, "interactive") == 0) cls = QOS_CLASS_USER_INTERACTIVE;
+  ps4_os_qos q;
+  if (strcmp(e, "utility") == 0) q = PS4_OS_QOS_UTILITY;
+  else if (strcmp(e, "initiated") == 0) q = PS4_OS_QOS_INITIATED;
+  else if (strcmp(e, "interactive") == 0) q = PS4_OS_QOS_INTERACTIVE;
   else return;
-  pthread_set_qos_class_self_np(cls, 0);
+  ps4_os_set_qos(q);
 }
-#endif
 
 static void *recomp_host_thread_runner(void *arg) {
   RecompThread *t = (RecompThread *)arg;
@@ -651,12 +641,8 @@ static void *recomp_host_thread_runner(void *arg) {
   g_current_thread = t;
 
   if (t->name[0] != '\0') {
-#if defined(__APPLE__)
-    pthread_setname_np(t->name);
+    ps4_os_set_thread_name(t->name);
     guest_worker_apply_qos(t->name);
-#elif defined(__linux__)
-    pthread_setname_np(t->host_thread, t->name);
-#endif
   }
 
   if (t->host_entry) {
@@ -1231,7 +1217,7 @@ static int rename_thread(GuestContext *ctx, uint64_t handle, uint64_t name_addr)
   if (e) return e;
   memset(t->name, 0, sizeof(t->name));
   strncpy(t->name, name, sizeof(t->name) - 1);
-  if (t == g_current_thread) pthread_setname_np(t->name);
+  if (t == g_current_thread) ps4_os_set_thread_name(t->name);
   thread_unref_locked(t);
   return 0;
 }
@@ -1291,8 +1277,8 @@ void shim_scePthreadAttrGet(GuestContext *ctx) { RET_ORBIS(attr_get_np(ctx, ctx-
 
 // ---- Suspension and user contexts (shadPS4 posix_pthread_{suspend,resume}_user_context_np,
 // posix_pthread_{get,set}_user_context_np, posix_pthread_{suspend,resume}_np). Another thread
-// is stopped with the Mach thread_suspend, as shadPS4 does on macOS; the calling thread is
-// only flagged.
+// is stopped with ps4_os_thread_suspend (the Mach thread_suspend on macOS, as shadPS4 does);
+// the calling thread is only flagged.
 
 static int suspend_thread(uint64_t handle, bool suspend) {
   if (handle == 0) return EINVAL;
@@ -1307,16 +1293,13 @@ static int suspend_thread(uint64_t handle, bool suspend) {
   const bool other = t != g_current_thread;
   const pthread_t host = t->host_thread;
   pthread_mutex_unlock(&t->lock);
-#if defined(__APPLE__)
   if (other) {
-    const mach_port_t port = pthread_mach_thread_np(host);
     if (suspend) {
-      thread_suspend(port);
+      ps4_os_thread_suspend(host);
     } else {
-      thread_resume(port);
+      ps4_os_thread_resume(host);
     }
   }
-#endif
   thread_unref(t);
   return 0;
 }
@@ -1356,21 +1339,16 @@ static bool regs_of_thread(RecompThread *t, GuestRegs *r) {
   GuestContext *c = t->ctx;
   if (!c) return false;
   regs_from_ctx(r, c);
-#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
   if (atomic_load_explicit(&t->flags, memory_order_acquire) & THREAD_FLAG_SUSPENDED) {
-    arm_thread_state64_t st;
-    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
-    if (thread_get_state(pthread_mach_thread_np(t->host_thread), ARM_THREAD_STATE64, (thread_state_t)&st, &count) ==
-            KERN_SUCCESS &&
-        recomp_pc_in_guest_code((uint64_t)arm_thread_state64_get_pc(st)) && st.__x[28] == (uint64_t)c->mem_base &&
-        st.__x[26] >= 0x10000ULL && st.__x[26] < c->mem_size) {
-      r->rax = st.__x[19], r->rbx = st.__x[20], r->rcx = st.__x[21], r->rdx = st.__x[22];
-      r->rsi = st.__x[23], r->rdi = st.__x[24], r->rbp = st.__x[25], r->rsp = st.__x[26];
-      r->r8 = st.__x[8], r->r9 = st.__x[9], r->r10 = st.__x[10], r->r11 = st.__x[11];
-      r->r12 = st.__x[12], r->r13 = st.__x[13], r->r14 = st.__x[14], r->r15 = st.__x[15];
+    uint64_t x[29], pc;
+    if (ps4_os_thread_regs(t->host_thread, x, &pc) && recomp_pc_in_guest_code(pc) &&
+        x[28] == (uint64_t)c->mem_base && x[26] >= 0x10000ULL && x[26] < c->mem_size) {
+      r->rax = x[19], r->rbx = x[20], r->rcx = x[21], r->rdx = x[22];
+      r->rsi = x[23], r->rdi = x[24], r->rbp = x[25], r->rsp = x[26];
+      r->r8 = x[8], r->r9 = x[9], r->r10 = x[10], r->r11 = x[11];
+      r->r12 = x[12], r->r13 = x[13], r->r14 = x[14], r->r15 = x[15];
     }
   }
-#endif
   return true;
 }
 
