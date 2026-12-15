@@ -24,6 +24,7 @@
 //  negative expects memory mapped again to keep its old contents, and must fail.
 
 #include "ps4_direct_mem.h"
+#include "vm_standins.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,56 +44,6 @@
 #define MB(n) ((uint64_t)(n) << 20)
 #define EINVAL_ 0x80020016
 #define ENOENT_ 0x80020002
-
-// ---- Guest VM stand-ins: a bump allocator over a reserved guest range; recomp_vm_free records
-// the ranges and detaches their direct-memory aliasing as the runtime's does.
-static uint64_t s_next = 0x100000000ULL;
-static uint64_t s_freed[16][2];
-static int s_nfreed;
-
-int32_t sceKernelIsNeoMode(void) { return 0; }
-// Each allocation is an extent of the process's list, in address order.
-uint64_t recomp_vm_alloc_named_aligned(GuestContext *ctx, size_t size, size_t alignment, int prot, int flags,
-                                       const char *name) {
-    s_next = (s_next + alignment - 1) & ~(uint64_t)(alignment - 1);
-    const uint64_t a = s_next;
-    s_next += size;
-    GuestVMExtent *e = calloc(1, sizeof(*e));
-    CHECK(e);
-    e->addr = a;
-    e->size = size;
-    e->prot = prot;
-    e->flags = flags;
-    e->is_reserved = strcmp(name, "reserved") == 0;
-    strncpy(e->name, name, sizeof(e->name) - 1);
-    GuestVMExtent **pp = &ctx->vm_extents;
-    while (*pp) {
-        e->prev = *pp;
-        pp = &(*pp)->next;
-    }
-    *pp = e;
-    return a;
-}
-uint64_t recomp_vm_alloc_fixed(GuestContext *ctx, uint64_t desired_addr, size_t size, int prot, int flags,
-                               const char *name) {
-    return (uint64_t)-1;
-}
-int recomp_vm_free(GuestContext *ctx, uint64_t addr, size_t size) {
-    CHECK(s_nfreed < 16);
-    s_freed[s_nfreed][0] = addr;
-    s_freed[s_nfreed][1] = size;
-    s_nfreed++;
-    ps4_direct_mem_on_unmap(ctx, addr, size);
-    return 0;
-}
-void ps4_gnm_guest_remapped(uint64_t addr, uint64_t size) {}
-void ps4_gnm_notify_cpu_write(uint64_t addr, uint64_t size) {}
-uint64_t ps4_hitch_now_ns(void) { return 0; }
-void ps4_hitch_add_ns(int kind, uint64_t ns) {}
-bool recomp_vm_split_extent_at(GuestContext *proc, uint64_t at) { return true; }
-GuestVMExtent *recomp_vm_find(GuestContext *ctx, uint64_t addr) { return NULL; }
-void recomp_vm_note_change(void) {}
-int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, bool committed) { return 0; }
 
 static GuestContext *g_ctx;
 
@@ -120,11 +71,11 @@ static void test_release(void) {
     CHECK((uint32_t)sceKernelReleaseDirectMemory(g_ctx, 0, 0x1000) == EINVAL_);
     // A checked release of memory that is not wholly allocated.
     CHECK((uint32_t)sceKernelCheckedReleaseDirectMemory(g_ctx, (off_t)MB(255), MB(2)) == ENOENT_);
-    CHECK(s_nfreed == 0);
+    CHECK(vm_standin_nfreed == 0);
 
     // Release the first 2 MiB of the allocation: only they are unmapped and freed.
     CHECK(sceKernelCheckedReleaseDirectMemory(g_ctx, 0, MB(2)) == 0);
-    CHECK(s_nfreed == 1 && s_freed[0][0] == heap_va && s_freed[0][1] == MB(2));
+    CHECK(vm_standin_nfreed == 1 && vm_standin_freed[0][0] == heap_va && vm_standin_freed[0][1] == MB(2));
     // Released again: no longer allocated.
     CHECK((uint32_t)sceKernelCheckedReleaseDirectMemory(g_ctx, 0, KB(64)) == ENOENT_);
 
@@ -308,11 +259,7 @@ static void test_query(void) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
-    g_ctx = (GuestContext *)calloc(1, sizeof(GuestContext));
-    g_ctx->mem_size = 1ULL << 36;
-    g_ctx->mem_base = mmap(NULL, g_ctx->mem_size, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    CHECK(g_ctx->mem_base != MAP_FAILED);
-    pthread_mutex_init(&g_ctx->vm_mutex, NULL);
+    g_ctx = vm_standin_context(1ULL << 36);
     CHECK(ps4_direct_mem_init() == 0);
     if (strcmp(argv[1], "release") == 0) {
         test_release();

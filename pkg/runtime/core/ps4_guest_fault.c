@@ -10,6 +10,12 @@ void ps4_guest_memory_set(uint8_t *base, uint64_t size) {
   atomic_store_explicit(&g_guest_base, (uintptr_t)base, memory_order_release);
 }
 
+uint8_t *ps4_guest_memory_base(uint64_t *size) {
+  const uintptr_t base = atomic_load_explicit(&g_guest_base, memory_order_acquire);
+  *size = atomic_load_explicit(&g_guest_size, memory_order_relaxed);
+  return (uint8_t *)base;
+}
+
 bool ps4_guest_fault_try_handle(int sig, const siginfo_t *si, void *ucontext) {
   if ((sig != SIGSEGV && sig != SIGBUS) || !si)
     return false;

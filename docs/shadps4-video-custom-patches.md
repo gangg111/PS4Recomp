@@ -87,3 +87,18 @@ carries a `ps4recomp:` comment that names the entry here.
   use, because the first use may be in a signal handler. Illegal instruction handlers are not
   provided: the video core registers none. `page_manager.cpp` is unchanged.
 
+#### Memory facade
+
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/memory.{h,cpp}`, in place of
+  shadPS4's `core/memory.h` and `core/address_space.h`, which are not vendored.
+- **Why**: shadPS4's `MemoryManager` owns the guest address space. Here the runtime owns it, and
+  guest memory lies at `mem_base`.
+- **Change**: only the members the video core uses. `CopySparseMemory` and `TryWriteBacking` go
+  through the runtime's host view of the guest's physical pages (`ps4_guest_backing`), so a write
+  into a page the tracker has protected does not fault, as with shadPS4's backing view; memory
+  without physical pages reads as zeros and is not written. `ClampRangeSize` reads the runtime's
+  unmapped ranges (`recomp_vm_unmapped_ranges`) of the process the runtime passes with
+  `SetGuest`. `AddressSpace::Protect` changes the guest view at `mem_base + address`;
+  `GetUsableRegions` is the whole guest range. `SystemReservedVirtualBase` and
+  `SystemReservedVirtualSize` (used by `gnmdriver.cpp`) are not provided: the runtime has no
+  such region. `page_manager.cpp` is unchanged.

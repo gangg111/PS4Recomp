@@ -78,7 +78,19 @@ use such a view (`ps4_guest_backing` in `ps4_direct_mem.h`):
 - the lookup takes only `g_direct_mutex`, never the VM lock.
 
 Memory the guest maps any other way (anonymous `sceKernelMmap`, the executable's own segments)
-has no host view; the facade treats it as shadPS4 treats memory without backing. Tested by
+has no host view; the facade treats it as shadPS4 treats memory without backing.
+
+The facade (`pkg/runtime/vulkan/shim/core/memory.{h,cpp}`, see
+`docs/shadps4-video-custom-patches.md`) is tested by `tests/guest_memory_android_test` on the
+Fold7 over the real `ps4_direct_mem.c`: a write through the host view into a write-protected page
+does not fault and the guest view sees it, while a guest store there still faults; a read over
+direct memory, a reservation without pages and flexible memory gives zeros for the reservation;
+clamping and the 40-bit GPU check behave as shadPS4's. Five runs in a row pass; with
+`--negative` (the facade told guest memory starts one page later) it fails two checks.
+
+Open: shadPS4's userfaultfd tracker (`UffdImpl` in `page_manager.cpp`, off by default) registers
+and write-protects guest addresses as host addresses; it has to translate them through
+`mem_base` before it can be turned on. Tested by
 `pkg/hosttest/testdata/direct_mem` (cases `flexible`, `pool`, `direct`), built with the NDK and
 run on the Fold7: each case passes three runs in a row, the existing `release` and `query` cases
 still pass, and `negative` (expects remapped flexible memory to keep its contents) fails. Sixteen
@@ -155,11 +167,12 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 #### Census of the vendored tree
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
-26 of 54 sources at first; 19 of 49 now. The groups, each a piece of work:
+26 of 54 sources at first; 17 of 49 now. The groups, each a piece of work:
 
 - **Signals** (done): see "Fault handler ownership".
+- **Memory** (done): `core/memory.h`, see "Host view of guest memory".
 - **Emulator core the video core calls** (not vendored, the runtime provides it):
-  `core/memory.h`, `core/debug_state.h`, `core/devtools/*`,
+  `core/debug_state.h`, `core/devtools/*`,
   `core/libraries/{libs,error_codes}.h`, `kernel/process.h`, `fiber/fiber.h`,
   `core/file_sys/ifile.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings

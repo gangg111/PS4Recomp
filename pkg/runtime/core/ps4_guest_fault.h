@@ -18,6 +18,10 @@ extern "C" {
 // guest memory is reserved, before any guest code runs; read from signal handlers on any thread.
 void ps4_guest_memory_set(uint8_t *base, uint64_t size);
 
+// The host address of guest address 0, and in *size the size of guest memory; NULL before
+// ps4_guest_memory_set.
+uint8_t *ps4_guest_memory_base(uint64_t *size);
+
 // Whether a SIGSEGV or SIGBUS at a host address inside guest memory was handled by
 // ps4_guest_fault_hook, which has then made the access possible. Async-signal-safe apart from
 // what the hook does.

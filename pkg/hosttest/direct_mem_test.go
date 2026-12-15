@@ -10,6 +10,6 @@ import "testing"
 // flexible, pool and direct memory have the host view ps4_guest_backing gives the video core.
 func TestDirectMem(t *testing.T) {
 	bin := buildHostCFlags(t, "direct_mem", []string{kernelInclude},
-		"../runtime/kernel/memory/ps4_direct_mem.c")
+		"testdata/direct_mem/vm_standins.c", "../runtime/kernel/memory/ps4_direct_mem.c")
 	runHostCases(t, bin, []string{"release", "query", "flexible", "pool", "direct"})
 }
