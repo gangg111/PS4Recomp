@@ -4,4 +4,23 @@
 This file lists every change made to it after the import commit. Each changed place in the code
 carries a `ps4recomp:` comment that names the entry here.
 
-None yet.
+#### Files shared with gcn-recompiler
+
+- **Removed**: `common/{alignment,arch,assert,bit_field,div_ceil,enum,hash,io_file,object_pool,
+  path_util,small_vector,types}.h`, `common/logging/{classes,log}.h`, `core/emulator_settings.h`,
+  `video_core/amdgpu/{pixel_format.cpp,pixel_format.h,regs.h,regs_color.h,regs_depth.h,
+  regs_primitive.h,regs_shader.h,regs_texture.h,regs_vertex.h,resource.h,tiling.h}`.
+- **Why**: `3rdparty/gcn-recompiler/src` has the same paths, some with its patches
+  (`Image::Is1DAs2D`, `MapNumberConversion`) and some reduced. Linking both copies would give
+  two definitions of the same classes. The video core includes gcn-recompiler's copies.
+
+#### Android window
+
+- **Files**: `src/video_core/renderer_vulkan/vk_platform.cpp` (`CreateSurface`,
+  `GetInstanceExtensions`); `pkg/runtime/vulkan/shim/sdl_window.h` (new, outside this tree).
+- **Why**: shadPS4 presents to an SDL window. On Android the window is an `ANativeWindow`.
+- **Change**: `WindowSystemType::Android` creates the surface with `vkCreateAndroidSurfaceKHR`
+  and enables `VK_KHR_android_surface`. The shim's `Frontend::WindowSDL` holds a reference to
+  the `ANativeWindow` and reports its size; the presenter, swapchain and instance keep their
+  sources. The video core is compiled with `ANDROID` defined, as the NDK's CMake toolchain does,
+  which selects `VK_USE_PLATFORM_ANDROID_KHR` at the top of `vk_platform.cpp`.

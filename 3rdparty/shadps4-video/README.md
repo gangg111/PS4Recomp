@@ -19,6 +19,15 @@ Files copied, unchanged in the import commit:
 - `src/common/**`: the 55 files the above include (directly or through other `common` files),
   with the `.cpp` of each such header.
 
+Removed after the import, so that each file exists once in a program that links both trees
+(two different `AmdGpu::Image` or `Common::FS::IOFile` classes would break the one-definition
+rule): the 26 files `3rdparty/gcn-recompiler/src` also has, under the same paths. 19 are
+identical to the import apart from line endings; `video_core/amdgpu/{resource,pixel_format,
+regs_shader}.h` carry gcn-recompiler's patches, `common/enum.h` lost `noexcept`, and
+`common/io_file.h`, `common/path_util.h` and `core/emulator_settings.h` are gcn-recompiler's
+reduced replacements. The video core is compiled with `pkg/runtime/vulkan/shim`, then this
+`src`, then `3rdparty/gcn-recompiler/src` on the include path.
+
 Not copied: the shader recompiler (the video core uses `3rdparty/gcn-recompiler`'s, which has
 the ARM64 change), and the emulator's own `core` (memory manager, signals, kernel, loader),
 window, input and ImGui layers. The runtime provides those interfaces itself.

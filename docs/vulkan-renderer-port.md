@@ -104,3 +104,28 @@ when they change) and its `WindowSystemInfo` (window system type and the native 
 which `vk_platform.cpp` turns into a surface and the instance extensions. On Android it becomes a
 class over `ANativeWindow`, with an Android window system type creating the surface through
 `VK_KHR_android_surface`.
+
+#### Census of the vendored tree
+
+`3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
+26 of 54 sources fail. The groups, each a piece of work:
+
+- **Emulator core the video core calls** (not vendored, the runtime provides it):
+  `core/memory.h`, `core/signals.h`, `core/debug_state.h`, `core/devtools/*`,
+  `core/libraries/{libs,error_codes}.h`, `kernel/process.h`, `fiber/fiber.h`,
+  `core/file_sys/ifile.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
+- **Settings**: the video core reads 27 settings; gcn-recompiler's `core/emulator_settings.h`
+  has the three the shader recompiler reads. Only recompiler `.cpp` files use settings, no
+  header the video core includes does, so the video core can get its own settings header.
+- **File access**: `common/io_file.cpp` and `common/path_util.cpp` from the import do not match
+  gcn-recompiler's reduced `io_file.h` and `path_util.h`. One `IOFile` must serve both trees.
+- **SRT walker**: the video core serialises shadPS4's x86 walker code (`walker_func`,
+  `vk_pipeline_serialization.cpp`); gcn-recompiler replaced it with the `RunSrtProgram`
+  bytecode, which the pipeline cache must serialise instead.
+- **Fault context**: `common/signal_context.cpp` reads the faulting PC and the write flag only
+  for x86-64 and Apple ARM64. Linux ARM64 keeps the ESR in an `esr_context` record in
+  `uc_mcontext.__reserved` (write: WnR, bit 6).
+- **Logging**: `common/logging/log.cpp` needs spdlog (`spdlog/sinks/async_sink.h`).
+- `common/elf_info.h` includes `"bit_field.h"` relative to its directory, which now resolves
+  only through gcn-recompiler's copy.
+
