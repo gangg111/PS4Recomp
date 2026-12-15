@@ -48,11 +48,12 @@ target_link_libraries(ps4_runtime PUBLIC ps4_vk_video ps4_rt_atrac9
     ${A64}/lib/libswresample.a ${A64}/lib/libavutil.a ${A64}/lib/libfreetype.a
     ${A64}/lib/libcurl.a ${A64}/lib/libmbedtls.a ${A64}/lib/libmbedx509.a
     ${A64}/lib/libmbedcrypto.a ${A64}/lib/libeverest.a ${A64}/lib/libp256m.a
-    aaudio mediandk android log z m)
+    aaudio camera2ndk mediandk android log z m)
 
 # The Android host layer (host/, docs/android-runtime.md): object files, so that JNI_OnLoad, which
 # nothing in the title references, is in every title library.
-add_library(ps4_android_host OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_host.c)
+add_library(ps4_android_host OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_host.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_ui.c ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_camera.c)
 target_link_libraries(ps4_android_host PRIVATE ps4_runtime)
 target_include_directories(ps4_android_host PRIVATE ${RT}/vulkan)
 target_compile_options(ps4_android_host PRIVATE -Wall -Wextra -Werror)
@@ -63,7 +64,10 @@ set(PS4_ANDROID_TITLE_MAP ${CMAKE_CURRENT_SOURCE_DIR}/title.map CACHE INTERNAL "
 function(ps4_add_android_title target)
     add_library(${target} SHARED ${ARGN} $<TARGET_OBJECTS:ps4_android_host>)
     set_target_properties(${target} PROPERTIES OUTPUT_NAME ps4title)
-    target_link_libraries(${target} PRIVATE ps4_runtime)
+    # The whole runtime: the title's generated code defines every host shim as a weak fallback that
+    # reports it unimplemented, and the strong definitions in the runtime archive would otherwise
+    # never be pulled in (nothing references them). The runtime's constructors need it too.
+    target_link_libraries(${target} PRIVATE -Wl,--whole-archive ps4_runtime -Wl,--no-whole-archive ps4_runtime)
     target_compile_options(${target} PRIVATE ${PS4_ANDROID_MARCH})
     # 16 KiB pages: Android 15 devices may use them, and the library is mapped from the APK.
     target_link_options(${target} PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384

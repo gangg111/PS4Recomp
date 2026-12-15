@@ -15,6 +15,8 @@ so the first launch shows the startup settings window. The checks:
   3. hardware keyboard keys reach sceKeyboardReadState as USB HID codes: A (0x04), Shift+A with the
      left Shift modifier bit; B makes the title present a 2520x1080 (21:9) frame, which is fitted
      to the display and, on a 21:9 display (the folded Fold7's outer one), fills all of it;
+     D makes the title open a Yes/No message dialog: it shows the game's text, tapping No finishes
+     it with the result the library reports for No (OK, button 2), and the panel closes;
   4. a second launch shows no settings window (the choice is stored) and logs the same settings;
   5. leaving the activity (HOME) quits the game: the host logs it and the process ends.
 """
@@ -29,7 +31,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from android_adb import adb, check, failures, finish, install_clean, log, require_awake, wait_log  # noqa: E402
-from android_adb import find_node as find_node_of, pid as pid_of  # noqa: E402
+from android_adb import find_node as find_node_of, find_text, pid as pid_of  # noqa: E402
 
 PKG = "org.ps4recomp.hosttest"
 ACTIVITY = PKG + "/org.ps4recomp.host.GameActivity"
@@ -121,6 +123,17 @@ def main():
     if abs(w / h - 2520 / 1080) < 0.01:
         check(not frame_ok(img, size=(1280, 720)), "21:9 display: the frame is not letterboxed as 16:9")
     check(not frame_ok(img, swapped=True, size=(2520, 1080)), "the pixel checker rejects a swapped 21:9 frame")
+
+    adb("shell", "input", "keyboard", "keyevent", "--duration", "200", "KEYCODE_D")
+    check(find_text(PKG, "Host test: press No", 10) is not None, "D: the message dialog shows the game's text")
+    no = find_text(PKG, "No", 5)
+    check(no is not None and find_text(PKG, "Yes", 1) is not None, "the dialog has Yes and No")
+    if no:
+        adb("shell", "input", "tap", str(no[0]), str(no[1]))
+    m = wait_log(r"\[host-test\] msg dialog: rc (-?\d+) result (-?\d+) button (\d+)", 5)
+    check(m is not None and m.groups() == ("0", "0", "2"),
+          f"No finishes the dialog: result OK, button 2 ({m.group(0) if m else 'none'})")
+    check(find_text(PKG, "Host test: press No", 1) is None, "the dialog is closed")
 
     # 4. Second launch: no window, the same settings.
     adb("shell", "am", "force-stop", PKG)

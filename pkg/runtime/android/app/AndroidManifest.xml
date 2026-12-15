@@ -10,6 +10,9 @@
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x403000" android:required="true" />
+    <!-- libSceCamera (pkg/runtime/android/host/ps4_android_camera.c); asked for when a game starts the camera. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:label="@LABEL@"

@@ -14,6 +14,8 @@
 //   3. opens the keyboard (sceKeyboardOpen) and logs every change of its state the game would read
 //      (sceKeyboardReadState): keys as USB HID codes, modifiers, locks; the first press of B
 //      presents a 2520x1080 (21:9) frame, the same halves, as a game rendering 21:9 would;
+//      the first press of D opens a Yes/No message dialog (sceMsgDialogOpen, its parameters in
+//      guest memory as a game passes them), polls it as a game does and logs its result;
 //   4. parks in ps4_host_run_main_loop, as a title's main() does.
 
 #include <stdbool.h>
@@ -24,6 +26,8 @@
 #include "ps4_direct_mem.h"
 #include "ps4_gpu.h"
 #include "ps4_keyboard.h"
+#include "ps4_common_dialog.h"
+#include "ps4_msg_dialog.h"
 #include "recomp_context.h"
 #include "recomp_runtime.h"
 
@@ -76,9 +80,58 @@ static int present_frame(int width, int height) {
     return 0;
 }
 
+// A Yes/No message dialog, its parameters in direct memory as a game's are in guest memory;
+// waits for it to finish as a game polls it, and logs the result.
+static void *msg_dialog(void *arg) {
+    (void)arg;
+    static const char kMsg[] = "Host test: press No";
+    const size_t size = 16 * 1024;
+    off_t phys = 0;
+    void *mapped = NULL;
+    // As a game does: the common dialog system first, then the dialog's library.
+    const int32_t common = sceCommonDialogInitialize();
+    const int32_t init = common ? common : sceMsgDialogInitialize();
+    const int32_t alloc =
+        sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), size, 16 * 1024, 3, &phys);
+    const int32_t map = alloc ? alloc : sceKernelMapDirectMemory(g_ctx, &mapped, size, kProtCpuRw, 0, phys, 16 * 1024);
+    if (init || alloc || map) {
+        printf("[host-test] FAIL: msg dialog setup: initialize %#x, allocate %#x, map %#x\n", (unsigned)init,
+               (unsigned)alloc, (unsigned)map);
+        return NULL;
+    }
+    const uint64_t addr = (uint64_t)(uintptr_t)mapped;
+    uint8_t *guest = g_ctx->mem_base + addr;
+    OrbisMsgDialogUserMessageParam user;
+    memset(&user, 0, sizeof(user));
+    user.buttonType = MSG_DIALOG_BUTTON_TYPE_YESNO;
+    user.msg = addr + sizeof(user);
+    memcpy(guest, &user, sizeof(user));
+    memcpy(guest + sizeof(user), kMsg, sizeof(kMsg));
+    OrbisMsgDialogParam param;
+    memset(&param, 0, sizeof(param));
+    param.baseParam.size = sizeof(param.baseParam);
+    param.size = sizeof(param);
+    param.mode = MSG_DIALOG_MODE_USER_MSG;
+    param.userMsgParam = addr;
+    if (sceMsgDialogOpen(g_ctx->mem_base, &param) != 0) {
+        printf("[host-test] FAIL: sceMsgDialogOpen\n");
+        return NULL;
+    }
+    while (sceMsgDialogUpdateStatus() == MSG_DIALOG_STATUS_RUNNING) {
+        const struct timespec ms = {0, 16000000};
+        nanosleep(&ms, NULL);
+    }
+    OrbisMsgDialogResult r;
+    memset(&r, 0, sizeof(r));
+    const int32_t rc = sceMsgDialogGetResult(&r);
+    printf("[host-test] msg dialog: rc %d result %d button %u\n", rc, r.result, r.buttonId);
+    sceMsgDialogTerminate();
+    return NULL;
+}
+
 static void *keyboard_watch(void *arg) {
     (void)arg;
-    bool wide = false;
+    bool wide = false, dialog = false;
     if (sceKeyboardInit() != 0 || sceKeyboardOpen(0, 0, 0, NULL) < 0) {
         printf("[host-test] keyboard: open failed\n");
         return NULL;
@@ -99,10 +152,15 @@ static void *keyboard_watch(void *arg) {
             }
             printf("[host-test] keyboard: keys%s mods %02x locks %x\n", d.nkeys ? keys : " none", d.mods, d.locks);
             last = d;
-            for (int i = 0; i < d.nkeys && !wide; i++) {
-                if (d.keycodes[i] == 0x05) { // B
+            for (int i = 0; i < d.nkeys; i++) {
+                if (d.keycodes[i] == 0x05 && !wide) { // B
                     wide = true;
                     present_frame(2520, 1080);
+                }
+                if (d.keycodes[i] == 0x07 && !dialog) { // D
+                    dialog = true;
+                    pthread_t t;
+                    pthread_create(&t, NULL, msg_dialog, NULL);
                 }
             }
         }

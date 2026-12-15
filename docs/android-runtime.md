@@ -41,8 +41,9 @@ With `-DPS4_RT_LINK_CHECK=ON`, `tests/runtime_android_link` links the whole libr
 sections nothing reaches from `main` together with their undefined references, so without it the
 link passes while symbols are missing). The program stands in for the two functions a title
 brings, the guest `setjmp` and `longjmp` the emitter writes into the title's trampoline assembly.
-The Android host layer (below) is linked in. The link fails on 25 symbols, the host layer's
-interface to the runtime that the Android host layer does not have yet:
+The Android host layer (below) is linked in, and the link passes. The host layer's interface to
+the runtime, which the Android host layer implements (`host/ps4_android_ui.c`,
+`host/ps4_android_camera.c`, below):
 
 | Runtime caller | Symbols (macOS source) |
 |---|---|
@@ -108,8 +109,9 @@ apksigner; by default signed with the Android debug key, a test build).
 `tests/android_host_test` is a test title (`-DPS4_ANDROID_HOST_TEST=ON`) and `run.py` its device
 test: the settings window on the first launch and not on the second, the settings the runtime
 reports, a 1280x720 frame on the screen (read back with screencap from the display that is on),
-keyboard keys as HID codes, a 2520x1080 (21:9) frame the title presents on B, and the quit when
-the activity is left. The frames are in direct memory the title allocates and maps
+keyboard keys as HID codes, a 2520x1080 (21:9) frame the title presents on B, a Yes/No message
+dialog the title opens on D (`sceMsgDialogOpen` with its parameters in guest memory; the test taps
+No on the screen and the title reads result OK, button 2), and the quit when the activity is left. The frames are in direct memory the title allocates and maps
 (`sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`), as a game's display buffers: the
 video core reads guest memory through its physical pages (`ps4_guest_backing`) and reads zeros
 where a guest address has none, so a frame written at an unallocated guest address shows black.
@@ -121,14 +123,38 @@ On a Galaxy Z Fold7 (Snapdragon 8 Elite, Android 17) all 17 checks pass folded (
 Without the presenter change for a new aspect ratio (`docs/shadps4-video-custom-patches.md`) the
 21:9 frame was pillarboxed as 16:9 and two checks fail. The checker rejects frames with their
 halves swapped, and the frame check failed on the black frame of the unallocated address.
-Unfolded (inner display, 2184x1968) all 16 checks that apply there pass: both frames are
+With the message dialog, unfolded, all 20 checks that apply pass. Before it, unfolded (inner
+display, 2184x1968) all 16 checks that apply there passed: both frames are
 letterboxed, the 21:9 one with taller bars.
 
 A game is 21:9 only if it renders 21:9: its frame, projection and HUD. That is a change to each
 game, not to the runtime; the host and the presenter show such a frame on the whole display.
 
-Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
-the save data dialog.
+- System dialogs (`host/ps4_android_ui.c`): the message, error, IME, IME dialog, invitation, store
+  (NpCommerce), profile and game custom data dialogs, with the titles, texts, buttons and results
+  of the macOS panels. Each is a panel of the activity (`GameActivity.showPanel`): a non-modal
+  dialog over the game (touches outside it reach the game) with a text, a row of buttons and, as
+  the dialog needs, a progress bar, the game's thumbnail, a text field (single or multi-line,
+  password, length limit, the enter label on the soft keyboard) and a note line. One panel per
+  dialog kind: a new one replaces a panel the game left open, and updates name the dialog's serial,
+  so an update for an earlier dialog is dropped. Java calls back with the serial and the action of
+  the pressed button; native code finishes the dialog and answers whether the panel closes (the
+  IME panels close when the game closes the IME). The back gesture presses the Cancel or Close
+  button where the macOS window's close button does. Text edits and caret moves of the IME panels
+  reach `ps4_ime_text_edited`, `ps4_ime_caret_moved` and `ps4_ime_dialog_text_edited` in UTF-16
+  units; the game's own `sceImeSetText` and `sceImeSetCaret` are not reported back. The store
+  icon is a drawn 52 dp badge near the bottom edge of the game view that follows its size.
+- Camera (`host/ps4_android_camera.c`): the NDK camera (`camera2ndk`) streams YUV_420_888 frames
+  into an `AImageReader`, at the smallest size that covers 1280x800, and each frame is scaled to
+  1280x800 YUY2, the frame the library hands out. Built-in cameras are listed before external
+  ones. The CAMERA permission is asked for the first time a game opens the camera
+  (`GameActivity.cameraPermission`, the game's thread waits for the answer); the APK declares it,
+  and the camera hardware as optional. As on macOS the library uses no camera unless
+  `PS4_CAMERA` names one.
+- Native threads that call into Java are detached from the VM when they exit.
+
+Not done: pads (`scePad*`), the save data dialog. Of the dialogs the device test covers the
+message dialog (below); the others and the camera have no device test yet.
 
 #### Building a recompiled title for Android
 
@@ -163,11 +189,9 @@ writes the CMake project only. `-run`, `-standalone` and `-asan` are macOS only.
 `tests/android_title_test/run.py` installs a title's APK, confirms the settings window and checks
 the log. hello_world.elf, on the Fold7: the guest image is mapped from the APK
 (`Loading guest memory image (1146880 bytes at offset 0x8d0000)`), the guest reservation is
-128 GiB at 0x2000000000, and the recompiled `_start` runs: it allocates guest memory and calls its
-imports in a loop every 2 seconds. Its line of text is not printed yet: the generated
-`guest_modules.c` defines every host shim the game imports as a weak fallback that reports
-`unimplemented host shim`, and the runtime, a static library here, supplies its implementation
-only for symbols still undefined, so `shim_write`, `shim_memcpy` and the others resolve to the
-fallbacks. On macOS the runtime's objects are linked one by one and the runtime's definitions win.
-The title must link the whole runtime (`--whole-archive`), as macOS does, which needs the 25 host
-functions the link check lists (see above).
+128 GiB at 0x2000000000, the recompiled `_start` runs and prints `Hello world!` (run.py: all
+checks pass). The generated `guest_modules.c` defines every host shim the game imports as a weak
+fallback that reports `unimplemented host shim`; a static runtime library would supply its
+definitions only for symbols still undefined, so `ps4_add_android_title` links the whole runtime
+(`--whole-archive`), as macOS links the runtime's objects one by one. Before, `shim_write`,
+`shim_memcpy` and the others resolved to the fallbacks and nothing was printed.

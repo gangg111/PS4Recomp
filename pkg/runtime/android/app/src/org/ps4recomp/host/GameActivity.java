@@ -3,21 +3,44 @@ package org.ps4recomp.host;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.LocaleList;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 
@@ -38,8 +61,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSettingsChosen(int lang, boolean pro, boolean vibration, boolean remember);
     private static native void nativeNoticeClosed();
     private static native boolean nativeKey(int keyCode, boolean down, int metaState);
+    private static native boolean nativePanelButton(int kind, int serial, int action);
+    private static native void nativePanelEdit(int kind, int serial, String text, int caret);
+    private static native void nativePanelCaret(int kind, int serial, int caret);
+
+    private static final int PANEL_KINDS = 8; // ps4_android_ui.c KIND_COUNT
+    private static final int EDIT_FIELD = 1, EDIT_MULTILINE = 2, EDIT_PASSWORD = 4;
 
     private boolean started;
+    private FrameLayout root;
+    private final Panel[] panels = new Panel[PANEL_KINDS];
+    private StoreIcon storeIcon;
+    private int storeIconPos, storeIconLayout;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -49,7 +82,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         SurfaceView view = new SurfaceView(this);
         view.getHolder().addCallback(this);
-        setContentView(view);
+        root = new FrameLayout(this);
+        root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (storeIcon != null && (r - l != or - ol || b - t != ob - ot)) v.post(this::placeStoreIcon);
+        });
         hideSystemBars();
     }
 
@@ -155,5 +194,331 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 .setCancelable(false)
                 .setPositiveButton(ok, (d, w) -> nativeNoticeClosed())
                 .show());
+    }
+
+    // ---- System dialogs (pkg/runtime/android/host/ps4_android_ui.c) ----
+    //
+    // A panel is a non-modal window over the game: a title, a text, an optional image, progress
+    // bar, text field and note line, and a row of buttons. The game keeps running behind it. One
+    // panel per dialog kind; native code is called with the dialog's serial and the pressed
+    // button's action, and answers whether the panel closes.
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** An EditText that reports caret moves. */
+    private static final class CaretEditText extends EditText {
+        Runnable onCaret;
+
+        CaretEditText(Context c) {
+            super(c);
+        }
+
+        @Override
+        protected void onSelectionChanged(int start, int end) {
+            super.onSelectionChanged(start, end);
+            if (onCaret != null) onCaret.run();
+        }
+    }
+
+    private final class Panel {
+        final int kind, serial;
+        AlertDialog dialog;
+        TextView text, note;
+        ProgressBar progress;
+        CaretEditText edit;
+        boolean programmatic; // a change made by the game, not by the player
+        boolean closed;
+
+        Panel(int kind, int serial) {
+            this.kind = kind;
+            this.serial = serial;
+        }
+
+        void press(int action) {
+            if (closed) return;
+            if (nativePanelButton(kind, serial, action) && panels[kind] == this) close();
+        }
+
+        void close() {
+            closed = true;
+            if (panels[kind] == this) panels[kind] = null;
+            dialog.dismiss();
+        }
+    }
+
+    /** Shows a panel; called from a native thread. */
+    void showPanel(int kind, int serial, String title, String text, String[] buttons, boolean[] enabled, int[] actions,
+                   int focus, int back, int progress, byte[] image, int edit, String editText, String hint,
+                   int maxLength, int caret) {
+        runOnUiThread(() -> {
+            Panel old = panels[kind];
+            if (old != null) old.close(); // a panel the game left open
+            Panel p = new Panel(kind, serial);
+            panels[kind] = p;
+
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(20);
+            body.setPadding(pad, dp(8), pad, dp(8));
+            if (image != null) {
+                Bitmap bmp = BitmapFactory.decodeByteArray(image, 0, image.length);
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    iv.setImageBitmap(bmp);
+                    iv.setAdjustViewBounds(true);
+                    iv.setMaxHeight(dp(120));
+                    body.addView(iv);
+                }
+            }
+            p.text = new TextView(this);
+            p.text.setText(text);
+            p.text.setTextIsSelectable(true);
+            body.addView(p.text);
+            if (progress >= 0) {
+                p.progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                p.progress.setMax(100);
+                p.progress.setProgress(progress);
+                body.addView(p.progress);
+            }
+            Button[] row = new Button[buttons.length];
+            if ((edit & EDIT_FIELD) != 0) {
+                p.edit = new CaretEditText(this);
+                int type = InputType.TYPE_CLASS_TEXT;
+                if ((edit & EDIT_MULTILINE) != 0) {
+                    type |= InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+                    p.edit.setMinLines(3);
+                    p.edit.setGravity(Gravity.TOP | Gravity.START);
+                }
+                if ((edit & EDIT_PASSWORD) != 0) type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                p.edit.setInputType(type);
+                if (maxLength > 0) p.edit.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
+                p.edit.setHint(hint);
+                p.edit.setText(editText);
+                p.edit.setSelection(Math.min(caret, p.edit.length()));
+                if (focus >= 0 && (edit & EDIT_MULTILINE) == 0) {
+                    p.edit.setImeOptions(EditorInfo.IME_ACTION_DONE);
+                    p.edit.setImeActionLabel(buttons[focus], EditorInfo.IME_ACTION_DONE);
+                    p.edit.setOnEditorActionListener((v, id, ev) -> {
+                        if (row[focus].isEnabled()) row[focus].performClick();
+                        return true;
+                    });
+                }
+                p.edit.addTextChangedListener(new TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+                    @Override
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                    @Override
+                    public void afterTextChanged(Editable s) {
+                        if (p.closed || p.programmatic) return;
+                        nativePanelEdit(kind, serial, s.toString(), p.edit.getSelectionEnd());
+                    }
+                });
+                // Typing moves the caret as well; looking at it after the pending text change keeps
+                // those from counting as caret moves.
+                p.edit.onCaret = () -> p.edit.post(() -> {
+                    if (!p.closed && !p.programmatic) nativePanelCaret(kind, serial, p.edit.getSelectionEnd());
+                });
+                body.addView(p.edit);
+            }
+            p.note = new TextView(this);
+            p.note.setTextColor(Color.rgb(0xE5, 0x39, 0x35));
+            p.note.setVisibility(View.GONE);
+            body.addView(p.note);
+
+            LinearLayout buttonRow = new LinearLayout(this);
+            buttonRow.setGravity(Gravity.END);
+            for (int i = 0; i < buttons.length; i++) {
+                Button b = new Button(this, null, android.R.attr.buttonBarButtonStyle);
+                b.setText(buttons[i]);
+                b.setEnabled(enabled[i]);
+                int action = actions[i];
+                b.setOnClickListener(v -> p.press(action));
+                row[i] = b;
+                buttonRow.addView(b);
+            }
+            body.addView(buttonRow);
+
+            ScrollView scroll = new ScrollView(this);
+            scroll.addView(body);
+            p.dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll).setCancelable(false).create();
+            Runnable onBack = () -> {
+                if (back >= 0 && row[back].isEnabled()) row[back].performClick();
+            };
+            if (Build.VERSION.SDK_INT >= 33) {
+                p.dialog.getOnBackInvokedDispatcher()
+                        .registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, onBack::run);
+            } else {
+                p.dialog.setOnKeyListener((d, key, ev) -> {
+                    if (key != KeyEvent.KEYCODE_BACK) return false;
+                    if (ev.getAction() == KeyEvent.ACTION_UP) onBack.run();
+                    return true;
+                });
+            }
+            Window w = p.dialog.getWindow();
+            if (w != null) {
+                // Non-modal: touches outside the panel reach the game.
+                w.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+                if (p.edit != null) w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+            p.dialog.show();
+            if (p.edit != null) {
+                p.edit.requestFocus();
+            } else if (focus >= 0) {
+                row[focus].requestFocus();
+            }
+        });
+    }
+
+    /** The game closed the dialog; called from a native thread. */
+    void dismissPanel(int kind) {
+        runOnUiThread(() -> {
+            Panel p = panels[kind];
+            if (p != null) p.close();
+        });
+    }
+
+    private void withPanel(int kind, int serial, java.util.function.Consumer<Panel> f) {
+        runOnUiThread(() -> {
+            Panel p = panels[kind];
+            if (p != null && p.serial == serial && !p.closed) f.accept(p);
+        });
+    }
+
+    void setPanelText(int kind, int serial, String text) {
+        withPanel(kind, serial, p -> p.text.setText(text));
+    }
+
+    void setPanelNote(int kind, int serial, String note) {
+        withPanel(kind, serial, p -> {
+            p.note.setText(note);
+            p.note.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
+        });
+    }
+
+    void setPanelProgress(int kind, int serial, int value) {
+        withPanel(kind, serial, p -> {
+            if (p.progress != null) p.progress.setProgress(value);
+        });
+    }
+
+    /** The game set the text (null: unchanged) and the caret; not reported back. */
+    void setPanelEdit(int kind, int serial, String text, int caret) {
+        withPanel(kind, serial, p -> {
+            if (p.edit == null) return;
+            p.programmatic = true;
+            if (text != null) p.edit.setText(text);
+            p.edit.setSelection(Math.min(caret, p.edit.length()));
+            p.programmatic = false;
+        });
+    }
+
+    // ---- Store icon (ps4_np_commerce_ui_icon) ----
+
+    /** A 52 dp rounded badge with a shopping bag, near the bottom edge of the game view. */
+    private static final class StoreIcon extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
+                bag = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+        private final Path handle = new Path();
+
+        StoreIcon(Context c) {
+            super(c);
+            fill.setColor(Color.argb(230, 0, 55, 145));
+            stroke.setColor(Color.argb(210, 255, 255, 255));
+            stroke.setStyle(Paint.Style.STROKE);
+            bag.setColor(Color.WHITE);
+            line.setColor(Color.WHITE);
+            line.setStyle(Paint.Style.STROKE);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), d = getResources().getDisplayMetrics().density;
+            stroke.setStrokeWidth(2 * d);
+            r.set(d, d, w - d, h - d);
+            c.drawRoundRect(r, 10 * d, 10 * d, fill);
+            c.drawRoundRect(r, 10 * d, 10 * d, stroke);
+            // The bag: a body with rounded bottom corners and a handle over it.
+            float bw = w * 0.42f, bh = h * 0.36f, left = (w - bw) / 2, top = h * 0.40f;
+            r.set(left, top, left + bw, top + bh);
+            c.drawRoundRect(r, 3 * d, 3 * d, bag);
+            line.setStrokeWidth(2.2f * d);
+            handle.reset();
+            r.set(left + bw * 0.22f, top - bh * 0.42f, left + bw * 0.78f, top + bh * 0.42f);
+            handle.addArc(r, 180, 180);
+            c.drawPath(handle, line);
+        }
+    }
+
+    /** Shows or hides the store icon; called from a native thread. */
+    void storeIcon(boolean shown, int pos, int layout) {
+        runOnUiThread(() -> {
+            if (!shown) {
+                if (storeIcon != null) root.removeView(storeIcon);
+                storeIcon = null;
+                return;
+            }
+            storeIconPos = pos;
+            storeIconLayout = layout;
+            if (storeIcon == null) {
+                storeIcon = new StoreIcon(this);
+                storeIcon.setClickable(false);
+                root.addView(storeIcon);
+            }
+            placeStoreIcon();
+        });
+    }
+
+    /** Places the icon over the game view; it follows the view's size (folding, unfolding). */
+    private void placeStoreIcon() {
+        if (storeIcon == null) return;
+        final int pos = storeIconPos, layout = storeIconLayout;
+        {
+            // The safe-area scale of the layout: FIXED_90 0.90, FOLLOW_SAFE_AREA 0.95, DEFAULT 1.
+            float scale = layout == 2 ? 0.90f : layout == 1 ? 0.95f : 1f;
+            int size = dp(52), padPx = dp(16);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
+            int insetX = Math.round(root.getWidth() * (1 - scale) / 2);
+            int insetY = Math.round(root.getHeight() * (1 - scale) / 2);
+            lp.gravity = Gravity.BOTTOM | (pos == 1 ? Gravity.START : pos == 2 ? Gravity.END : Gravity.CENTER_HORIZONTAL);
+            lp.leftMargin = pos == 1 ? insetX + padPx : 0;
+            lp.rightMargin = pos == 2 ? insetX + padPx : 0;
+            lp.bottomMargin = insetY + padPx;
+            storeIcon.setLayoutParams(lp);
+        }
+    }
+
+    // ---- Camera permission (ps4_android_camera.c) ----
+
+    private static final int CAMERA_REQUEST = 1;
+    private final Object cameraLock = new Object();
+    private Boolean cameraAnswer;
+
+    /** Whether the game may use the camera; asks the player once. Called from a native thread. */
+    boolean cameraPermission() throws InterruptedException {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        synchronized (cameraLock) {
+            cameraAnswer = null;
+            runOnUiThread(() -> requestPermissions(new String[] {android.Manifest.permission.CAMERA}, CAMERA_REQUEST));
+            while (cameraAnswer == null) cameraLock.wait();
+            return cameraAnswer;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != CAMERA_REQUEST) return;
+        synchronized (cameraLock) {
+            cameraAnswer = results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            cameraLock.notifyAll();
+        }
     }
 }

@@ -53,6 +53,21 @@ def find_node(pkg, resource_id, timeout=15.0):
     return None
 
 
+def find_text(pkg, text, timeout=15.0):
+    """The centre of a view of package pkg showing exactly text, or None."""
+    end = time.time() + timeout
+    while time.time() < end:
+        adb("shell", "uiautomator", "dump", "/data/local/tmp/ps4_ui.xml", check=False)
+        xml = adb("shell", "cat", "/data/local/tmp/ps4_ui.xml", check=False)
+        if "<hierarchy" in xml:
+            for node in ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node"):
+                if node.get("text") == text and node.get("package") == pkg:
+                    x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
+                    return (x0 + x1) // 2, (y0 + y1) // 2
+        time.sleep(0.5)
+    return None
+
+
 def pid(pkg):
     return adb("shell", "pidof", pkg, check=False).strip()
 
