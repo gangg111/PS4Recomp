@@ -12,9 +12,11 @@
 //      mapped as a game maps its display buffers (the video core reads guest memory through its
 //      physical pages, ps4_guest_backing);
 //   3. opens the keyboard (sceKeyboardOpen) and logs every change of its state the game would read
-//      (sceKeyboardReadState): keys as USB HID codes, modifiers, locks;
+//      (sceKeyboardReadState): keys as USB HID codes, modifiers, locks; the first press of B
+//      presents a 2520x1080 (21:9) frame, the same halves, as a game rendering 21:9 would;
 //   4. parks in ps4_host_run_main_loop, as a title's main() does.
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -34,13 +36,43 @@ void recomp_guest_do_longjmp(GuestContext *ctx, const GuestJmpRecord *rec, int v
     __builtin_trap();
 }
 
-enum { kW = 1280, kH = 720, kLinear = 1 };
+enum { kLinear = 1 };
 static const uint32_t kA8R8G8B8Srgb = 0x80000000u;
 // CPU read and write, GPU read and write (ORBIS_KERNEL_PROT_*).
 enum { kProtCpuRw = 0x3, kProtGpuRw = 0x30 };
 
+static GuestContext *g_ctx;
+
+// A width x height linear frame, left half red and right half blue, in direct memory mapped as a
+// game maps its display buffers, presented. Its rows are as far apart as the GPU lays out a
+// linear (display linear aligned) surface: the width rounded up to 16 pixels (64 bytes), which is
+// the pitch the video core reads the buffer with. Returns 0 on success.
+static int present_frame(int width, int height) {
+    const int pitch = (width + 15) & ~15;
+    const size_t size = (size_t)pitch * height * 4;
+    off_t phys = 0;
+    void *mapped = NULL;
+    if (sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), size, 64 * 1024, 3, &phys) != 0 ||
+        sceKernelMapDirectMemory(g_ctx, &mapped, size, kProtCpuRw | kProtGpuRw, 0, phys, 64 * 1024) != 0) {
+        printf("[host-test] FAIL: direct memory for the %dx%d frame\n", width, height);
+        return -1;
+    }
+    const uint64_t addr = (uint64_t)(uintptr_t)mapped;
+    uint32_t *frame = (uint32_t *)(g_ctx->mem_base + addr);
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < pitch; x++) frame[y * pitch + x] = x < width / 2 ? 0xFFFF0000u : 0xFF0000FFu;
+    }
+    if (ps4_gpu_present_now(g_ctx, addr, width, height, pitch, kLinear, kA8R8G8B8Srgb) != 0) {
+        printf("[host-test] FAIL: present %dx%d\n", width, height);
+        return -1;
+    }
+    printf("[host-test] presented %dx%d\n", width, height);
+    return 0;
+}
+
 static void *keyboard_watch(void *arg) {
     (void)arg;
+    bool wide = false;
     if (sceKeyboardInit() != 0 || sceKeyboardOpen(0, 0, 0, NULL) < 0) {
         printf("[host-test] keyboard: open failed\n");
         return NULL;
@@ -61,6 +93,12 @@ static void *keyboard_watch(void *arg) {
             }
             printf("[host-test] keyboard: keys%s mods %02x locks %x\n", d.nkeys ? keys : " none", d.mods, d.locks);
             last = d;
+            for (int i = 0; i < d.nkeys && !wide; i++) {
+                if (d.keycodes[i] == 0x05) { // B
+                    wide = true;
+                    present_frame(2520, 1080);
+                }
+            }
         }
         const struct timespec ms = {0, 1000000};
         nanosleep(&ms, NULL);
@@ -77,32 +115,16 @@ int main(int argc, char **argv) {
            ps4_host_setting_pro_mode(), ps4_host_setting_vibration());
 
     GuestContext *ctx = recomp_init_runtime(1ull << 30, NULL, 0, argv[0]);
+    g_ctx = ctx;
     if (!ctx) {
         printf("[host-test] FAIL: runtime init\n");
         return 1;
     }
-    const size_t frame_size = (size_t)kW * kH * 4;
-    off_t phys = 0;
-    void *mapped = NULL;
-    if (sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), frame_size, 64 * 1024, 3, &phys) != 0 ||
-        sceKernelMapDirectMemory(ctx, &mapped, frame_size, kProtCpuRw | kProtGpuRw, 0, phys, 64 * 1024) != 0) {
-        printf("[host-test] FAIL: direct memory for the frame\n");
-        return 1;
-    }
-    const uint64_t frame_addr = (uint64_t)(uintptr_t)mapped;
-    uint32_t *frame = (uint32_t *)(ctx->mem_base + frame_addr);
-    for (int y = 0; y < kH; y++) {
-        for (int x = 0; x < kW; x++) frame[y * kW + x] = x < kW / 2 ? 0xFFFF0000u : 0xFF0000FFu;
-    }
-    if (ps4_gpu_screen_init(kW, kH, "host test") != 0) {
+    if (ps4_gpu_screen_init(1280, 720, "host test") != 0) {
         printf("[host-test] FAIL: screen init\n");
         return 1;
     }
-    if (ps4_gpu_present_now(ctx, frame_addr, kW, kH, kW, kLinear, kA8R8G8B8Srgb) != 0) {
-        printf("[host-test] FAIL: present\n");
-        return 1;
-    }
-    printf("[host-test] presented\n");
+    if (present_frame(1280, 720) != 0) return 1;
 
     pthread_t t;
     pthread_create(&t, NULL, keyboard_watch, NULL);

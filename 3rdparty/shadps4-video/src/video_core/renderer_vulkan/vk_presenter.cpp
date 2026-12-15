@@ -630,6 +630,17 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     const auto image_id = texture_cache.FindImage(desc);
     texture_cache.UpdateImage(image_id);
 
+    // The frame takes the game image's aspect ratio before it is picked, so a new ratio shows from
+    // its first frame on.
+    const auto& image_info = texture_cache.GetImage(image_id).info;
+    const float image_ratio =
+        static_cast<float>(image_info.size.width) / static_cast<float>(image_info.size.height);
+    if (image_ratio != expected_ratio) {
+        expected_ratio = image_ratio;
+        SetExpectedGameSize(static_cast<s32>(swapchain.GetWidth()),
+                            static_cast<s32>(swapchain.GetHeight()));
+    }
+
     Frame* frame = GetRenderFrame();
 
     const auto frame_subresources = vk::ImageSubresourceRange{
@@ -666,7 +677,6 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     auto& image = texture_cache.GetImage(image_id);
     auto image_view = *image.FindView(view_info).image_view;
     const vk::Extent2D image_size = {image.info.size.width, image.info.size.height};
-    expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
 
     const u32 capture_game_only_count = VideoCore::ConsumeGameOnlyScreenshotRequests();
     std::optional<ScreenshotReadback> pending_screenshot;

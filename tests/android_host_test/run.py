@@ -13,7 +13,8 @@ so the first launch shows the startup settings window. The checks:
   2. the 1280x720 frame (left half red, right half blue) is on the screen, letterboxed: read back
      with screencap; the pixel checker is shown to reject the frame with its halves swapped;
   3. hardware keyboard keys reach sceKeyboardReadState as USB HID codes: A (0x04), Shift+A with the
-     left Shift modifier bit;
+     left Shift modifier bit; B makes the title present a 2520x1080 (21:9) frame, which is fitted
+     to the display and, on a 21:9 display (the folded Fold7's outer one), fills all of it;
   4. a second launch shows no settings window (the choice is stored) and logs the same settings;
   5. leaving the activity (HOME) quits the game: the host logs it and the process ends.
 """
@@ -87,11 +88,12 @@ def screenshot():
     return Image.open(io.BytesIO(adb("exec-out", "screencap", "-d", on[0], "-p", binary=True))).convert("RGB")
 
 
-def frame_ok(img, swapped=False):
-    """The frame's left half red and right half blue (swapped: the other way), letterboxed in black."""
+def frame_ok(img, swapped=False, size=(1280, 720)):
+    """The frame's left half red and right half blue (swapped: the other way), fitted to the
+    display and letterboxed in black."""
     w, h = img.size
-    sx = min(w / 1280, h / 720)
-    fw, fh = 1280 * sx, 720 * sx
+    sx = min(w / size[0], h / size[1])
+    fw, fh = size[0] * sx, size[1] * sx
     x0, y0 = (w - fw) / 2, (h - fh) / 2
     red, blue = (255, 0, 0), (0, 0, 255)
     left, right = (blue, red) if swapped else (red, blue)
@@ -105,6 +107,10 @@ def frame_ok(img, swapped=False):
         ok &= near(img.getpixel((int(x0 / 2), h // 2)), (0, 0, 0))
     if y0 >= 4:  # bars above and below
         ok &= near(img.getpixel((w // 2, int(y0 / 2))), (0, 0, 0))
+    if x0 < 4 and y0 < 4:  # the frame fills the display: its colours reach every edge
+        for x, y, c in ((2, h // 2, left), (w - 3, h // 2, right), (w // 4, 2, left), (w // 4, h - 3, left),
+                        (w * 3 // 4, 2, right), (w * 3 // 4, h - 3, right)):
+            ok &= near(img.getpixel((x, y)), c)
     return ok
 
 
@@ -131,7 +137,7 @@ def main():
     first = m.group(0) if m else None
 
     # 2. The frame on the screen.
-    check(wait_log(r"\[host-test\] presented") is not None, "frame presented")
+    check(wait_log(r"\[host-test\] presented 1280x720") is not None, "frame presented")
     time.sleep(1.0)
     img = screenshot()
     check(frame_ok(img), f"frame on the screen ({img.size[0]}x{img.size[1]})")
@@ -145,6 +151,16 @@ def main():
     adb("shell", "input", "keyboard", "keycombination", "-t", "400", "KEYCODE_SHIFT_LEFT", "KEYCODE_A")
     check(wait_log(r"keyboard: keys e1 04 mods 02", 5) is not None, "Shift+A read as HID 0xE1 0x04, left Shift bit")
 
+    adb("shell", "input", "keyboard", "keyevent", "--duration", "200", "KEYCODE_B")
+    check(wait_log(r"\[host-test\] presented 2520x1080", 5) is not None, "B: 21:9 frame presented")
+    time.sleep(1.0)
+    img = screenshot()
+    w, h = img.size
+    check(frame_ok(img, size=(2520, 1080)), f"21:9 frame on the screen ({w}x{h})")
+    if abs(w / h - 2520 / 1080) < 0.01:
+        check(not frame_ok(img, size=(1280, 720)), "21:9 display: the frame is not letterboxed as 16:9")
+    check(not frame_ok(img, swapped=True, size=(2520, 1080)), "the pixel checker rejects a swapped 21:9 frame")
+
     # 4. Second launch: no window, the same settings.
     adb("shell", "am", "force-stop", PKG)
     adb("logcat", "-c")
@@ -153,7 +169,7 @@ def main():
     check(m is not None and m.group(0) == first, f"second launch: stored settings without a window "
                                                  f"({m.group(0) if m else 'none'})")
     check(find_node("android:id/button1", timeout=1.0) is None, "second launch shows no settings window")
-    check(wait_log(r"\[host-test\] presented") is not None, "second launch: frame presented")
+    check(wait_log(r"\[host-test\] presented 1280x720") is not None, "second launch: frame presented")
 
     # 5. Leaving the activity quits the game.
     adb("shell", "input", "keyevent", "KEYCODE_HOME")

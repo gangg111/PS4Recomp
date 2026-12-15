@@ -107,13 +107,24 @@ apksigner; by default signed with the Android debug key, a test build).
 `tests/android_host_test` is a test title (`-DPS4_ANDROID_HOST_TEST=ON`) and `run.py` its device
 test: the settings window on the first launch and not on the second, the settings the runtime
 reports, a 1280x720 frame on the screen (read back with screencap from the display that is on),
-keyboard keys as HID codes, and the quit when the activity is left. The frame is in direct memory
-the title allocates and maps (`sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`), as a
-game's display buffer: the video core reads guest memory through its physical pages
-(`ps4_guest_backing`) and reads zeros where a guest address has none, so a frame written at an
-unallocated guest address shows black. All 13 checks pass on a Galaxy Z Fold7 (Snapdragon 8
-Elite, Android 17), unfolded (inner display, 2184x1968) and folded (outer display, 2520x1080). The checker rejects the frame with its
+keyboard keys as HID codes, a 2520x1080 (21:9) frame the title presents on B, and the quit when
+the activity is left. The frames are in direct memory the title allocates and maps
+(`sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`), as a game's display buffers: the
+video core reads guest memory through its physical pages (`ps4_guest_backing`) and reads zeros
+where a guest address has none, so a frame written at an unallocated guest address shows black.
+Their rows are as far apart as the GPU lays out a linear surface (the width rounded up to 16
+pixels), the pitch the video core reads display buffers with.
+
+On a Galaxy Z Fold7 (Snapdragon 8 Elite, Android 17) all 17 checks pass folded (outer display,
+2520x1080, 21:9): the 16:9 frame is pillarboxed and the 21:9 frame fills the whole display.
+Without the presenter change for a new aspect ratio (`docs/shadps4-video-custom-patches.md`) the
+21:9 frame was pillarboxed as 16:9 and two checks fail. The checker rejects frames with their
 halves swapped, and the frame check failed on the black frame of the unallocated address.
+Unfolded (inner display, 2184x1968) the 13 checks before the 21:9 frame passed; the 21:9 frame
+is not yet checked there.
+
+A game is 21:9 only if it renders 21:9: its frame, projection and HUD. That is a change to each
+game, not to the runtime; the host and the presenter show such a frame on the whole display.
 
 Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
 the save data dialog; the emitter writes its trampoline assembly for Mach-O (`%S%` symbol prefix,

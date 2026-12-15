@@ -229,6 +229,16 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Test**: `tests/guest_address_android_test` on the Fold7 (the packet accessors and
   `GetParams` over guest memory at a random host address); `--negative` (identity mapping) fails.
 
+#### Presentation frame sized for a new aspect ratio
+
+- **Change**: `video_core/renderer_vulkan/vk_presenter.cpp`, `PrepareFrame`. shadPS4 set
+  `expected_ratio` from the game image after taking the presentation frame (`GetRenderFrame`),
+  and the frame size from it only at the next `Present`: the first frame of a new aspect ratio
+  was drawn into a frame of the old one (a 2520x1080 image shown as 16:9 at 1920x1080). The
+  ratio is now taken before the frame, and the expected frame size recomputed for the swapchain.
+- **Test**: `tests/android_host_test` on the Fold7 folded (outer display 2520x1080, 21:9): one
+  2520x1080 frame fills the display; before the change it was pillarboxed as 16:9.
+
 #### RenderDoc header
 
 - **New**: `externals/renderdoc/renderdoc_app.h`, RenderDoc's in-application API header (MIT,
