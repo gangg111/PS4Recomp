@@ -39,7 +39,8 @@ With `-DPS4_RT_LINK_CHECK=ON`, `tests/runtime_android_link` links the whole libr
 sections nothing reaches from `main` together with their undefined references, so without it the
 link passes while symbols are missing). The program stands in for the two functions a title
 brings, the guest `setjmp` and `longjmp` the emitter writes into the title's trampoline assembly.
-The link fails on 28 symbols, the macOS host layer's interface to the runtime:
+The Android host layer (below) is linked in. The link fails on 25 symbols, the host layer's
+interface to the runtime that the Android host layer does not have yet:
 
 | Runtime caller | Symbols (macOS source) |
 |---|---|
@@ -52,14 +53,60 @@ The link fails on 28 symbols, the macOS host layer's interface to the runtime:
 | libSceNpCommerce | `ps4_np_commerce_ui_show`, `_dismiss`, `_icon` (`ps4_np_commerce_ui.m`) |
 | libSceNpProfileDialog | `ps4_np_profile_dialog_ui_show`, `_dismiss` (`ps4_np_profile_dialog_ui.m`) |
 | libSceCamera | `ps4_camera_capture_open`, `_close`, `_acquire`, `_device_count` (`ps4_camera_capture.m`) |
-| libSceSystemService, libkernel | `ps4_host_choose_language`, `ps4_host_setting_pro_mode` (`ps4_settings.m`) |
-| runtime core (exit) | `ps4_keyboard_destroy` (`ps4_keyboard.m`) |
 
 The link check covers what the runtime calls. Library functions a title imports and that only the
 macOS host layer defines are not referenced by the runtime, and a title links them: `scePad*` (21
 functions) and `sceKernelGetOpenPsId` (`ps4_pad.m`), `sceKeyboard*` (6, `ps4_keyboard.m`),
-`sceSaveDataDialog*` (10, `ps4_savedata_dialog.m`).
+`sceSaveDataDialog*` (10, `ps4_savedata_dialog.m`). The keyboard functions (`sceKeyboard*`) are
+now portable (`ps4_keyboard.c`, below).
 
-Not done: the Android host layer for all of the above; the emitter writes its trampoline assembly
-for Mach-O (`%S%` symbol prefix, `pkg/emitter/asm_trampoline.go`) and the CLI builds for macOS,
-so no title is built for Android yet; the runtime has not run on the device.
+#### Settings and keyboard: a portable core and a host part
+
+The startup settings (`libSceSystemService`) and the keyboard (`libScePad`) were Objective-C files
+of which most was portable C. They are split like the GPU backend (`ps4_gpu.h`): a portable core
+every platform builds, and a host part.
+
+| Portable core | macOS host part | What the host part does |
+|---|---|---|
+| `ps4_settings.c`, `ps4_settings.h` | `ps4_settings_mac.m` | the user's system languages (`ps4_host_system_language`), the default settings directory (`ps4_host_settings_default_dir`), the startup window (`ps4_host_startup_settings`) and the live settings window |
+| `ps4_keyboard.c`, `ps4_keyboard.h` | `ps4_keyboard_mac.m` | macOS key codes and modifier flags to USB HID codes, into `ps4_keyboard_hid_key`, `ps4_keyboard_set_locks`, `ps4_keyboard_sync_mods` |
+
+The core keeps the settings file, the environment overrides, the choice the game reads and the
+keyboard state `sceKeyboardReadState` returns. The macOS parts are not compiled on this machine
+(Windows): the split is checked by reading only, a build on macOS is still owed.
+
+#### The Android host layer
+
+`pkg/runtime/android/host/ps4_android_host.c` (object library `ps4_android_host`) and the activity
+`pkg/runtime/android/app` (`org.ps4recomp.host.GameActivity`, Java, no Gradle). A title is a shared
+library, `libps4title.so` (`ps4_add_android_title` in the CMake file), that the activity loads;
+`scripts/build-android-apk.py` packages it with the activity (javac, d8, aapt2, `zipalign -P 16`,
+apksigner; by default signed with the Android debug key, a test build).
+
+- Start: on the activity's first surface, `nativeStart` gives the window to the Vulkan backend
+  (`ps4_vk_set_window`), sets `PS4_APP_DIR` (`<external files dir>/game`) and
+  `PS4RECOMP_DATA_DIR` (the internal files dir), sends stdout and stderr to logcat (tag
+  `ps4recomp`) and runs the title's `main()` on its own thread. `ps4_host_run_main_loop` parks
+  that thread: the activity's UI thread is the event loop.
+- Settings: the system languages come from the activity's locale list; the startup window is an
+  `AlertDialog` (language, PS4 Pro mode, vibration, remember), with the texts the macOS window
+  uses (`ps4_settings_text`), shown on the first launch only (no Option key to bring it back).
+  The thread that asked waits for the answer. The Metal options (renderer, MetalFX) are not shown.
+- Keyboard: key events from alphabetic hardware keyboards only (gamepads send key events too),
+  Android key codes to USB HID codes; Caps, Num and Scroll Lock from the event's meta state.
+- Lifecycle: when the surface is destroyed (the activity is left), the game quits as a quit the
+  user asked for (`ps4_host_quit_user`, which waits for a save being written). Progress since the
+  last save is lost: pausing the game and keeping it across a new surface is not done.
+- 16 KiB pages: the title library is linked with `max-page-size=16384` and stored uncompressed and
+  aligned in the APK. Orientation is landscape.
+
+`tests/android_host_test` is a test title (`-DPS4_ANDROID_HOST_TEST=ON`) and `run.py` its device
+test: the settings window on the first launch and not on the second, the settings the runtime
+reports, a 1280x720 frame from guest memory on the screen (read back with screencap), keyboard
+keys as HID codes, and the quit when the activity is left.
+
+Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
+the save data dialog; the emitter writes its trampoline assembly for Mach-O (`%S%` symbol prefix,
+`pkg/emitter/asm_trampoline.go`) and the CLI builds for macOS, so no game is built for Android yet;
+`recomp_init_runtime`'s default 2 TiB guest reservation does not fit Android's 39-bit address
+space (the test title asks for 1 GiB).

@@ -46,10 +46,34 @@ target_link_libraries(ps4_runtime PUBLIC ps4_vk_video ps4_rt_atrac9
     ${A64}/lib/libmbedcrypto.a ${A64}/lib/libeverest.a ${A64}/lib/libp256m.a
     aaudio mediandk android log z m)
 
+# The Android host layer (host/, docs/android-runtime.md): object files, so that JNI_OnLoad, which
+# nothing in the title references, is in every title library.
+add_library(ps4_android_host OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_host.c)
+target_link_libraries(ps4_android_host PRIVATE ps4_runtime)
+target_include_directories(ps4_android_host PRIVATE ${RT}/vulkan)
+target_compile_options(ps4_android_host PRIVATE -Wall -Wextra -Werror)
+
+# ps4_add_android_title(<target> <sources...>): a title's shared library, libps4title.so, which
+# scripts/build-android-apk.py packages with the host activity.
+function(ps4_add_android_title target)
+    add_library(${target} SHARED ${ARGN} $<TARGET_OBJECTS:ps4_android_host>)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME ps4title)
+    target_link_libraries(${target} PRIVATE ps4_runtime)
+    # 16 KiB pages: Android 15 devices may use them, and the library is mapped from the APK.
+    target_link_options(${target} PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384)
+endfunction()
+
+option(PS4_ANDROID_HOST_TEST "Build the Android host test title" OFF)
+if (PS4_ANDROID_HOST_TEST)
+    ps4_add_android_title(ps4_android_host_test ${REPO}/tests/android_host_test/title.c)
+    target_compile_options(ps4_android_host_test PRIVATE -Wall -Wextra -Werror)
+endif()
+
 # Links the whole runtime into a program, so the linker lists every symbol it still lacks.
 option(PS4_RT_LINK_CHECK "Build the runtime link check" OFF)
 if (PS4_RT_LINK_CHECK)
-    add_executable(ps4_runtime_link_check ${REPO}/tests/runtime_android_link/main.c)
+    add_executable(ps4_runtime_link_check ${REPO}/tests/runtime_android_link/main.c
+                   $<TARGET_OBJECTS:ps4_android_host>)
     target_link_libraries(ps4_runtime_link_check PRIVATE -Wl,--whole-archive ps4_runtime
                           -Wl,--no-whole-archive ps4_runtime)
     # The NDK links with --gc-sections, which drops the sections nothing reaches from main, and
