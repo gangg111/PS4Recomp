@@ -89,3 +89,22 @@ NDK="$LOCALAPPDATA/Android/Sdk/ndk/26.1.10909125"
 MSYS_NO_PATHCONV=1 adb push vkprobe /data/local/tmp/ps4_vkprobe
 MSYS_NO_PATHCONV=1 adb shell 'chmod 755 /data/local/tmp/ps4_vkprobe && /data/local/tmp/ps4_vkprobe'
 ```
+
+### Guest address space vs host VA (Spike C input)
+
+Kernel config (`zcat /proc/config.gz`): `CONFIG_ARM64_VA_BITS=39`, `CONFIG_PGTABLE_LEVELS=3`, so user
+VA is 2^39 = 512 GiB. `vaprobe.c` repeats the reservation of `recomp_init_runtime`
+(`recomp_runtime.c:404-426`: `mmap(size)` with the address hint `size`, accepted only if the
+mapping starts at or above `size`, same flags):
+
+| Window | mmap | Address | Accepted by the runtime rule |
+|---|---|---|---|
+| 2048 GiB (upstream default) | **FAIL** | - | no |
+| 1024 GiB | **FAIL** | - | no |
+| 256 GiB | ok | 0x16db19a000 (below the hint) | no |
+| 200 GiB | ok | 0x24db19a000 (below the hint) | no |
+| 128 GiB | ok | 0x2000000000 | yes |
+| 64 GiB | ok | 0x1000000000 | yes |
+
+The upstream default cannot run on this phone; under the current host/guest pointer rule the
+largest usable window lies between 128 and 200 GiB.
