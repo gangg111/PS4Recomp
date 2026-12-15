@@ -10,6 +10,9 @@ int ps4_gnm_read_display_cpu(GuestContext *ctx, uint64_t addr, uint32_t width, u
                              uint32_t tiling_mode, uint32_t pixel_format, uint8_t *out_bgra);
 // Wakes the command processor's wait thread (ps4_gnm_metal.mm); weak: not every test links it.
 void ps4_gnm_metal_flip_label_released(void) __attribute__((weak));
+// Wakes the Vulkan video core's waits on flip labels (pkg/runtime/vulkan/video_out_port.cpp); weak:
+// only the Vulkan build links it.
+void ps4_vk_flip_label_released(void) __attribute__((weak));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -409,6 +412,7 @@ static void finish_flip(const PendingFlip *pf) {
         __atomic_store_n(&vh->prevIndex, pf->bufferIndex, __ATOMIC_RELAXED);
         // a command processor waiting for that label continues now, not at its next poll
         if (released && ps4_gnm_metal_flip_label_released) ps4_gnm_metal_flip_label_released();
+        if (released && ps4_vk_flip_label_released) ps4_vk_flip_label_released();
         // Event data: low 12 bits of the timestamp, 4-bit flip counter, flip argument above.
         uint64_t time_12b = vh->flipStatus.stime & 0xfffULL;
         uint64_t counter_4b = (uint64_t)(vh->flipStatus.num & 0xfULL);

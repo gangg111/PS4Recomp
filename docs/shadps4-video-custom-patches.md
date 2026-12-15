@@ -143,5 +143,26 @@ carries a `ps4recomp:` comment that names the entry here.
 - `common/elf_info.h`: `"assert.h"`, `"bit_field.h"`, `"singleton.h"` and `"types.h"` become
   `"common/..."`. They were relative to `common/`, and `bit_field.h` and `types.h` live only in
   gcn-recompiler's `common/` (see "Files shared with gcn-recompiler").
-- `video_core/amdgpu/liverpool.cpp`: the unused include of `core/libraries/videoout/driver.h` is
-  removed.
+- `core/platform.h` (vendored from shadPS4 at the pinned commit) includes `<fmt/format.h>`. Its
+  `LOG_TRACE` formats a `std::string_view`; in builds without `NDEBUG` that instantiates fmt 12's
+  formatter for `std::string_view` from `fmt/base.h` alone (gcn-recompiler's `log.h` includes only
+  that), before `fmt/format.h` declares the one that derives from `formatter<fmt::string_view>`.
+  A later `formatter<string_view>::format` call in a derived formatter (gcn-recompiler's
+  `shader_recompiler/ir/condition.h`) then fails to compile. shadPS4 itself builds with its own
+  fmt fork (`shadps4-emu/ext-fmt`).
+
+#### GPU interrupts and video out port
+
+- **New, outside this tree**: `pkg/runtime/vulkan/gpu_interrupts.{h,cpp}`,
+  `pkg/runtime/vulkan/video_out_port.cpp`, and
+  `pkg/runtime/vulkan/shim/core/libraries/videoout/driver.h` in place of shadPS4's header.
+- **Why**: the command processor raises interrupts through `Platform::IrqC`, which shadPS4's GNM
+  HLE connects to the game's event queues; the runtime implements libSceGnmDriver, so
+  `gpu_interrupts.cpp` connects them to the runtime's `ps4_gnm_signal_interrupt`. The command
+  processor also waits on the video out port's flip labels (`WAIT_REG_MEM`); the runtime
+  implements libSceVideoOut, so the port's labels are the runtime's, and
+  `ps4_videoout.c` wakes the waiters (`ps4_vk_flip_label_released`) when it clears a label.
+  shadPS4's video out HLE (`core/libraries/videoout`) is not built.
+- **Correction**: the previous revision of this document called `liverpool.cpp`'s include of
+  `core/libraries/videoout/driver.h` unused and removed it; the command processor uses the port
+  (`vo_port`), and the include is back, now resolving to the shim.

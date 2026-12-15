@@ -167,16 +167,15 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 #### Census of the vendored tree
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
-26 of 54 sources at first; 11 of 49 now. The groups, each a piece of work:
+26 of 54 sources at first; 7 of 46 now (shadPS4's GNM and video out HLE are not counted: the
+runtime implements both libraries). The groups, each a piece of work:
 
 - **Signals** (done): see "Fault handler ownership".
 - **Memory** (done): `core/memory.h`, see "Host view of guest memory".
 - **Debug state** (done): `core/debug_state.h` keeps shadPS4's frame statistics; the GPU debugger
   is not built and its call sites are removed (`docs/shadps4-video-custom-patches.md`).
 - **Emulator core the video core calls** (not vendored, the runtime provides it): `core/devtools/*`,
-  `core/libraries/{libs,error_codes}.h`, `fiber/fiber.h`, `core/file_sys/ifile.h`,
-  `core/platform.h` (GPU interrupts: idle, flip, end of pipe, which the runtime's event queues
-  have to receive), and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
+  `fiber/fiber.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings
   the video core reads with shadPS4's defaults.
 - **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler
@@ -190,7 +189,16 @@ class over `ANativeWindow`, with an Android window system type creating the surf
   the video core's spdlog logging and its emulator-bound assert handler are not built.
 - **Library functions** (done): `sceKernelIsNeoMode`, the guest TSC and the GPU clock come from
   the runtime's libraries (`docs/shadps4-video-custom-patches.md`). shadPS4's GNM HLE
-  (`core/libraries/gnmdriver/gnmdriver.cpp`) is not built; whether shadPS4's video out HLE
-  (`core/libraries/videoout`) is, is still open.
+  (`core/libraries/gnmdriver`) and video out HLE (`core/libraries/videoout`) are not built.
+- **GPU interrupts** (done): `core/platform.h` is vendored; `pkg/runtime/vulkan/gpu_interrupts.cpp`
+  delivers end of pipe and compute release memory to the game's event queues through
+  `ps4_gnm_signal_interrupt`. GfxFlip and GpuIdle are not connected: the runtime flips and ends a
+  submission on the submitting thread and turns flip requests into plain NOP packets.
+  `ps4_vk_connect_gpu_interrupts` must run before the video core starts.
+- **Video out port** (done): the command processor's waits on flip labels go to the runtime's
+  labels (`pkg/runtime/vulkan/video_out_port.cpp`); `ps4_videoout.c` wakes them when it clears a
+  label. The command processor must be given `RuntimeVoPort()` (`Liverpool::SetVoPort`).
+  `IsVoLabel` takes a host pointer into guest memory, so it recognises a label only once the PM4
+  packet addresses are translated (see "Guest addresses are not host addresses").
 - **Include paths** (done): `common/elf_info.h` includes from `common/`.
 
