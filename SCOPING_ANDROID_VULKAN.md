@@ -156,6 +156,9 @@ Order:
 
 ### 7. Supported GPUs: Snapdragon 8 Gen 2 and newer (decision 2026-12-15)
 
+Priority: the game runs on the Fold7 (Adreno 830) first. Other GPUs must not be broken by design
+choices (the constraints below), but their performance is tuned later.
+
 Minimum is Adreno 740 (8 Gen 2); 750 (8 Gen 3), 830 (8 Elite) and 840/850 follow. Only the
 Fold7 (830) was measured on hardware. The rest comes from public reports in the Vulkan hardware
 database (vulkan.gpuinfo.org, `api/v3/getprofile.php?id=N`), 21 reports, one per driver branch;
