@@ -110,11 +110,15 @@ Measured before planning:
 - Runtime: 40 functions called from C are defined only in Objective-C (13 modules). Core/kernel use
   Mach APIs: `mach_absolute_time`, `os_unfair_lock`, `mach_vm_remap`, `mach_vm_read_overwrite`,
   `_NSGetExecutablePath`, GCD in `ps4_quit.c`. The build always compiles all 91 modules.
-- **Fold7 kernel: `CONFIG_ARM64_VA_BITS=39` (512 GB user VA).** The runtime reserves a 2 TB guest
-  window and places it above every guest address (HLE tells host pointers from guest addresses by
-  range), so it needs about 4 TB. `PS4_RECOMP_MEM` makes the window smaller, enough for homebrew;
-  real games (pools from 64 GB, direct mappings up to ~1 TB) need a compressed guest address map.
-  This is the largest new risk of the port.
+- **Host VA is 39 bits (512 GiB) on every target phone, not only the Fold7.** The Android common
+  kernel defaults to `ARM64_VA_BITS_39` with 4 KB pages (`arch/arm64/Kconfig`), and
+  `gki_defconfig` of `android16-6.12` sets it explicitly; the Fold7 reads
+  `CONFIG_ARM64_VA_BITS=39`. The runtime reserves a 2 TB guest window (address space, not RAM)
+  and places it above every guest address (HLE tells host pointers from guest addresses by
+  range). On the Fold7 that `mmap` fails for 2048 and 1024 GiB; the largest window the runtime
+  accepts lies between 128 and 200 GiB (`tools/spike_a/vaprobe.c`, RESULTS.md). `PS4_RECOMP_MEM`
+  is enough for homebrew. Whether a real game fits depends on the guest addresses it gets, which
+  is not measured yet.
 
 Measured after the first lift of `hello_world.elf` on Windows (4,968 functions, 172,093
 instructions, 44 imports, all bound, 0 unresolved, 23 assembly files in 0.4 s):
@@ -150,12 +154,47 @@ Order:
    wrong `sceKernelUsleep` duration must change the measured gap). Lifter exec tests that need an
    ARM64 host run on the device.
 
-### 7. Risks that stay open
+### 7. Supported GPUs: Snapdragon 8 Gen 2 and newer (decision 2026-12-15)
 
-- Guest address space vs 39-bit host VA (see section 6).
+Minimum is Adreno 740 (8 Gen 2); 750 (8 Gen 3), 830 (8 Elite) and 840/850 follow. Only the
+Fold7 (830) was measured on hardware. The rest comes from public reports in the Vulkan hardware
+database (vulkan.gpuinfo.org, `api/v3/getprofile.php?id=N`), 21 reports, one per driver branch;
+the tables and report ids are in `tools/spike_a/adreno_matrix.md`.
+
+The same on every report: BC1-7 sampled, geometry and tessellation shaders, `dualSrcBlend`,
+`logicOp`, `depthClamp`, `fillModeNonSolid`, D24S8 and D32S8 depth, buffer device address,
+timeline semaphores, `VK_KHR_external_memory_fd`, `robustness2`, `custom_border_color`,
+`vertex_input_dynamic_state`, `depth_clip_control`, `transform_feedback`,
+`shader_stencil_export`, `dynamic_rendering`, `push_descriptor`; 256 B push constants,
+32 KiB compute shared memory, 7 descriptor sets (31 on one 850 driver).
+
+What differs, and what follows for the port:
+- `VK_EXT_extended_dynamic_state3`: absent everywhere. The renderer must not need it.
+- `VK_EXT_external_memory_host`: absent on all 740 and 750 reports, present on 830 only from
+  driver 512.870. Guest memory shared with the GPU therefore uses the exported-fd mapping
+  measured in Spike A as the only path. Whether that export is DEDICATED_ONLY on 740/750 as on
+  the 830 is not in the database; it needs a device.
+- `shaderFloat64`: depends on the vendor build, not on the GPU (OnePlus 1, Xiaomi 0 on the same
+  chip). Treat it as absent; the gcn-recompiler Metal profile already sets `support_float64 =
+  false`.
+- `shaderSharedInt64Atomics`: absent on 740, 750 and 830; present only on 840/850. The SPIR-V
+  backend asserts when a shader uses LDS 64-bit atomics without it (`emit_spirv.cpp:383`), so
+  those shaders need a lowering to 32-bit operations or the game fails on the minimum GPU.
+- `shaderInt64` and buffer int64 atomics: present on every report except one Adreno 740 on driver
+  512.676 (Android 16). The gcn-recompiler profile assumes int64, so the port needs a minimum
+  driver version (512.762 or newer on the reports seen), checked at startup with a clear error.
+- `VK_EXT_graphics_pipeline_library`: present only on some driver builds. Pipeline compile
+  stutter cannot rely on it; a pipeline cache and background compilation are the baseline.
+
+### 8. Risks that stay open
+
+- Guest address space vs 39-bit host VA (see section 6), weight unknown until a real game runs.
 
 - GPU<->CPU synchronization (flip, EOP, labels): a missing signal means a hung game, not a black screen.
 - Performance budget: CPU/GPU ms per frame, LPDDR vs GDDR5 bandwidth, throttling, AOT code bloat
   (i-cache, `.so` size). First measurement during integration, not at the end.
 - Observability: guest PC -> ARM64 map and a trace mode from day one; Snapdragon Profiler.
-- GCN detiling as a compute cost (BC is native on Adreno 830, so transcoding is not needed).
+- GCN detiling as a compute cost (BC is native on Adreno 740 and newer, so transcoding is not
+  needed).
+- Performance across the range: the Adreno 740 has far less GPU throughput than the 830; only the
+  830 has been measured.
