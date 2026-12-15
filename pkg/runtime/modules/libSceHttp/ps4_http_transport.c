@@ -29,8 +29,23 @@
 
 static pthread_once_t g_curl_once = PTHREAD_ONCE_INIT;
 
+#if !defined(__APPLE__)
+#include <unistd.h>
+// curl on mbedTLS has no default trust store. Android keeps the system CA certificates one per
+// file (PEM) in an updatable APEX since Android 14, before that in /system.
+static const char *g_ca_path;
+#endif
+
 static void curl_init_once(void) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
+#if !defined(__APPLE__)
+    static const char *const dirs[] = {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts",
+                                       "/etc/ssl/certs"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]) && !g_ca_path; i++) {
+        if (access(dirs[i], R_OK | X_OK) == 0) g_ca_path = dirs[i];
+    }
+    if (!g_ca_path) fprintf(stderr, "[ps4-http] no system CA directory: HTTPS server verification will fail\n");
+#endif
 }
 
 typedef struct ByteBuf {
@@ -426,6 +441,9 @@ static int32_t perform_once(HttpSendPlan *plan, HttpResponse *res, HttpHeaderLis
                             !plan->ctx_has_loaded_certs;
         curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, verify ? 1L : 0L);
         curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, verify ? 2L : 0L);
+#if !defined(__APPLE__)
+        if (g_ca_path) curl_easy_setopt(c, CURLOPT_CAPATH, g_ca_path);
+#endif
     }
     set_method(c, plan);
 

@@ -1,22 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// P2P payload protection: shadPS4 core/net/p2p_crypto.cpp on CommonCrypto.
+// P2P payload protection: shadPS4 core/net/p2p_crypto.cpp on CommonCrypto (macOS) or mbedTLS.
 
 #include "ps4_net_p2p_crypto.h"
 
+#if defined(__APPLE__)
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonHMAC.h>
+#else
+#include <mbedtls/aes.h>
+#include <mbedtls/constant_time.h>
+#include <mbedtls/md.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
 #define IV_SEED_SIZE 4
 #define SIGNATURE_SIZE 4
+#define SHA1_SIZE 20
+
+#if !defined(__APPLE__)
+static void hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[SHA1_SIZE]) {
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, key_len, data, len, out);
+}
+#endif
 
 // AES-128-CFB128 in place, with the seed repeated over the 16-byte IV.
 static bool crypt_in_place(uint8_t *payload, size_t len, const uint8_t key[PS4_P2P_KEY_SIZE],
                            const uint8_t seed[IV_SEED_SIZE], bool encrypt) {
     uint8_t iv[16];
     for (size_t i = 0; i < sizeof(iv); i++) iv[i] = seed[i & 3];
+#if !defined(__APPLE__)
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    size_t iv_off = 0;
+    // CFB uses the forward cipher in both directions.
+    const bool done = mbedtls_aes_setkey_enc(&aes, key, PS4_P2P_KEY_SIZE * 8) == 0 &&
+                      mbedtls_aes_crypt_cfb128(&aes, encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT, len, &iv_off,
+                                               iv, payload, payload) == 0;
+    mbedtls_aes_free(&aes);
+    return done;
+#else
     CCCryptorRef cryptor = NULL;
     if (CCCryptorCreateWithMode(encrypt ? kCCEncrypt : kCCDecrypt, kCCModeCFB, kCCAlgorithmAES, ccNoPadding, iv, key,
                                 PS4_P2P_KEY_SIZE, NULL, 0, 0, 0, &cryptor) != kCCSuccess) {
@@ -28,17 +52,26 @@ static bool crypt_in_place(uint8_t *payload, size_t len, const uint8_t key[PS4_P
                     CCCryptorFinal(cryptor, payload + moved, len - moved, &final_moved) == kCCSuccess;
     CCCryptorRelease(cryptor);
     return ok && moved + final_moved == len;
+#endif
 }
 
 static void sign(const uint8_t *body, size_t len, const uint8_t key[PS4_P2P_KEY_SIZE], uint8_t out[SIGNATURE_SIZE]) {
-    uint8_t digest[CC_SHA1_DIGEST_LENGTH];
+    uint8_t digest[SHA1_SIZE];
+#if defined(__APPLE__)
     CCHmac(kCCHmacAlgSHA1, key, PS4_P2P_KEY_SIZE, body, len, digest);
+#else
+    hmac_sha1(key, PS4_P2P_KEY_SIZE, body, len, digest);
+#endif
     memcpy(out, digest, SIGNATURE_SIZE);
 }
 
 void ps4_p2p_derive_communication_id(const uint8_t value[16], uint8_t out[4]) {
-    uint8_t digest[CC_SHA1_DIGEST_LENGTH];
+    uint8_t digest[SHA1_SIZE];
+#if defined(__APPLE__)
     CCHmac(kCCHmacAlgSHA1, value, 16, NULL, 0, digest);
+#else
+    hmac_sha1(value, 16, NULL, 0, digest);
+#endif
     memcpy(out, digest, 4);
 }
 
@@ -78,7 +111,11 @@ bool ps4_p2p_unprotect(const uint8_t *data, size_t len, bool encrypt, bool sign_
     if (sign_body) {
         uint8_t expected[SIGNATURE_SIZE];
         sign(out, body_len, key, expected);
+#if defined(__APPLE__)
         if (timingsafe_bcmp(signature, expected, SIGNATURE_SIZE) != 0) return false;
+#else
+        if (mbedtls_ct_memcmp(signature, expected, SIGNATURE_SIZE) != 0) return false;
+#endif
     }
     if (encrypt && !crypt_in_place(out, body_len, key, seed, false)) return false;
     *out_len = body_len;

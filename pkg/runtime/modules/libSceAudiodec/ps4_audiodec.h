@@ -1,8 +1,9 @@
 #ifndef PS4_AUDIODEC_H
 #define PS4_AUDIODEC_H
 
-// libSceAudiodec HLE (MPEG-4 AAC on AudioToolbox). The API contract is documented at the top of
-// ps4_audiodec.c; tests/host/audiodec_test.c drives the guest shims on a fake guest memory.
+// libSceAudiodec HLE (MPEG-4 AAC on AudioToolbox, or FFmpeg off Apple). The API contract is
+// documented at the top of ps4_audiodec.c; tests/media_port_test drives the guest shims on a fake
+// guest memory.
 
 #include "recomp_runtime.h"
 #include <stdint.h>

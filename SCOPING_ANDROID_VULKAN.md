@@ -180,9 +180,24 @@ Order:
    aliasing, the quit pipe, netctl (Android 11+ hides the hardware address from apps). The
    macOS branches cannot be compiled on this machine. Still to port: the stall watchdog
    (macOS only, diagnostics), `ps4_gnm_membudget.c` (`mach_vm_region`), `ps4_audioout.c`
-   timebase branches, and the modules that need libraries (AudioToolbox, CoreFoundation,
-   CommonCrypto, VideoToolbox, FFmpeg, FreeType, curl). Then `MAP_FIXED_NOREPLACE` for the
-   guest reservation.
+   timebase branches. Then `MAP_FIXED_NOREPLACE` for the guest reservation.
+
+   Libraries: `scripts/build-android-deps.sh` builds FreeType 2.15.0, mbedTLS 3.6.8, curl
+   8.24.0 (on mbedTLS, HTTP and HTTPS only), FFmpeg 9.1 and the stb image headers as static
+   arm64 libraries into `3rdparty/android-arm64` (Linux or WSL, Linux NDK r26b; the sources are
+   checked against pinned SHA-256 sums). The non-Apple branches of the modules that used Apple
+   frameworks: JPEG decode/encode on stb_image/stb_image_write, P2P crypto and the sysmodule
+   NID hash on mbedTLS, libSceAudiodec AAC and the music player file decoder on FFmpeg,
+   microphone input and music player output on AAudio, curl given the system CA directory
+   (`/apex/com.android.conscrypt/cacerts`). Evidence: with the libraries, every runtime source
+   except the H.264/HEVC decode core passes NDK clang `-fsyntax-only`; `tests/media_port_test`
+   passes 21 of 21 checks on the Fold7 (known answers from Pillow and Python `cryptography`,
+   AAC levels and frequencies per channel), and a negative control (audiodec channels swapped)
+   fails exactly the two level checks; the upstream `tests/avplayer_test` and
+   `tests/avplayer_audio_test` pass on the Fold7 against FFmpeg 9.1. Open: the H.264/HEVC decode
+   core (`ps4_h264_vt.c`, VideoToolbox) needs a decision between FFmpeg software decoding and
+   MediaCodec; `ps4_audioout.c` (game audio output) has no host output off Apple yet;
+   `tests/font_test` loads a macOS system font and was not run.
 4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).
 5. Gate: both lines exact, the `sceKernelUsleep` gap measured (~2.0 s), the process alive in its
    final loop; a two-thread litmus test for the TSO barriers; a negative control (a deliberately

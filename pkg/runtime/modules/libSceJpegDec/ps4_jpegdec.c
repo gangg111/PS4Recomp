@@ -2,15 +2,28 @@
 
 // libSceJpegDec, ported from shadPS4 (src/core/libraries/jpeg/jpegdec.cpp): the same parameter
 // checks, work memory size, handle layout, header parser and output conversion. shadPS4 decodes
-// with stb_image; this port uses the macOS ImageIO JPEG decoder. Differences:
+// with stb_image; this port uses the macOS ImageIO JPEG decoder there and stb_image (JPEG only)
+// elsewhere. Differences:
 //  * Y8U8Y8V8 output (and format 9, which the parameter mask admits) fails with
 //    UNSUPPORT_DATA: shadPS4 accepts them but writes nothing.
 //  * Data without a JPEG SOI marker is a DECODE_ERROR (stb_image also decodes PNG, BMP...).
 
 #include "ps4_jpegdec.h"
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#else
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+// The static stb build leaves the API functions this file does not call unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include <stb_image.h>
+#pragma clang diagnostic pop
+#endif
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,6 +160,9 @@ int32_t sceJpegDecParseHeader(uint8_t *mem, const OrbisJpegDecParseParam *param,
     return 0;
 }
 
+#if defined(__APPLE__)
+typedef CGImageRef JpegImage;
+
 // Decodes the first image of a JPEG stream; NULL when ImageIO cannot.
 static CGImageRef create_image(const uint8_t *data, uint32_t size) {
     CFDataRef cf = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, data, size, kCFAllocatorNull);
@@ -158,6 +174,15 @@ static CGImageRef create_image(const uint8_t *data, uint32_t size) {
     CFRelease(src);
     return img;
 }
+
+static void image_size(CGImageRef img, uint32_t *w, uint32_t *h, uint16_t *channels) {
+    *w = (uint32_t)CGImageGetWidth(img);
+    *h = (uint32_t)CGImageGetHeight(img);
+    CGColorSpaceRef cs = CGImageGetColorSpace(img);
+    *channels = cs && CGColorSpaceGetModel(cs) == kCGColorSpaceModelMonochrome ? 1 : 3;
+}
+
+static void image_release(CGImageRef img) { CGImageRelease(img); }
 
 // Draws img into an 8-bit, 4-byte-per-pixel buffer (R,G,B,X or B,G,R,X). Grayscale images go
 // through a gray context so that no color matching changes the values; RGB images are drawn
@@ -203,6 +228,60 @@ static bool render_rgbx(CGImageRef img, uint8_t *dst, size_t width, size_t heigh
     }
     return true;
 }
+#else
+// A decoded JPEG: R,G,B,A pixels (gray expanded to R=G=B) and the number of components the
+// stream has (1 or 3).
+typedef struct {
+    uint32_t w, h;
+    uint16_t channels;
+    uint8_t *rgba;
+} DecodedJpeg;
+typedef DecodedJpeg *JpegImage;
+
+// Decodes a baseline or progressive JPEG stream; NULL when stb_image cannot.
+static JpegImage create_image(const uint8_t *data, uint32_t size) {
+    if (size > INT32_MAX) return NULL;
+    int w = 0, h = 0, n = 0;
+    uint8_t *px = stbi_load_from_memory(data, (int)size, &w, &h, &n, 4);
+    if (!px) return NULL;
+    JpegImage img = malloc(sizeof *img);
+    if (!img) {
+        stbi_image_free(px);
+        return NULL;
+    }
+    img->w = (uint32_t)w;
+    img->h = (uint32_t)h;
+    img->channels = n == 1 ? 1 : 3;
+    img->rgba = px;
+    return img;
+}
+
+static void image_size(JpegImage img, uint32_t *w, uint32_t *h, uint16_t *channels) {
+    *w = img->w;
+    *h = img->h;
+    *channels = img->channels;
+}
+
+static void image_release(JpegImage img) {
+    stbi_image_free(img->rgba);
+    free(img);
+}
+
+// Copies img into an 8-bit, 4-byte-per-pixel buffer (R,G,B,X or B,G,R,X).
+static bool render_rgbx(JpegImage img, uint8_t *dst, size_t width, size_t height, size_t pitch, bool bgra) {
+    for (size_t y = 0; y < height; y++) {
+        uint8_t *row = dst + y * pitch;
+        const uint8_t *src = img->rgba + y * width * 4;
+        for (size_t x = 0; x < width; x++) {
+            row[x * 4 + 0] = src[x * 4 + (bgra ? 2 : 0)];
+            row[x * 4 + 1] = src[x * 4 + 1];
+            row[x * 4 + 2] = src[x * 4 + (bgra ? 0 : 2)];
+            row[x * 4 + 3] = 0xFF;
+        }
+    }
+    return true;
+}
+#endif
 
 int32_t sceJpegDecDecode(uint8_t *mem, uint64_t handle, const OrbisJpegDecDecodeParam *param,
                          OrbisJpegDecImageInfo *image_info) {
@@ -223,12 +302,11 @@ int32_t sceJpegDecDecode(uint8_t *mem, uint64_t handle, const OrbisJpegDecDecode
 
     const uint8_t *jpeg = gaddr(mem, param->jpeg_addr);
     if (param->jpeg_size < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8) return ORBIS_JPEG_DEC_ERROR_DECODE_ERROR;
-    CGImageRef img = create_image(jpeg, param->jpeg_size);
+    JpegImage img = create_image(jpeg, param->jpeg_size);
     if (!img) return ORBIS_JPEG_DEC_ERROR_DECODE_ERROR;
-    const uint32_t w = (uint32_t)CGImageGetWidth(img);
-    const uint32_t hgt = (uint32_t)CGImageGetHeight(img);
-    CGColorSpaceRef img_cs = CGImageGetColorSpace(img);
-    const uint16_t channels = img_cs && CGColorSpaceGetModel(img_cs) == kCGColorSpaceModelMonochrome ? 1 : 3;
+    uint32_t w, hgt;
+    uint16_t channels;
+    image_size(img, &w, &hgt, &channels);
 
     int32_t rc = 0;
     if (w > h->max_width) rc = ORBIS_JPEG_DEC_ERROR_EXCEED_MAX_WIDTH;
@@ -245,7 +323,7 @@ int32_t sceJpegDecDecode(uint8_t *mem, uint64_t handle, const OrbisJpegDecDecode
         rc = ORBIS_JPEG_DEC_ERROR_INVALID_SIZE;
     }
     if (rc != 0) {
-        CGImageRelease(img);
+        image_release(img);
         return rc;
     }
 
@@ -284,7 +362,7 @@ int32_t sceJpegDecDecode(uint8_t *mem, uint64_t handle, const OrbisJpegDecDecode
         }
         free(rgb);
     }
-    CGImageRelease(img);
+    image_release(img);
     if (rc != 0) return rc;
 
     if (image_info) {

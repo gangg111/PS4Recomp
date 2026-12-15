@@ -7,7 +7,11 @@
 #include <pthread.h>
 #include <errno.h>
 #include <unistd.h>
+#if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#else
+#include <mbedtls/sha1.h>
+#endif
 
 #define MAX_PRX_MODULES 64
 #define MAX_MODULE_INIT 64
@@ -63,12 +67,22 @@ static const char k_b64[] =
 
 // Sony NID: SHA-1(name || suffix), first 8 bytes byte-swapped, base64 without padding, '/' → '-'.
 static void sce_nid(const char *name, char out[12]) {
-    uint8_t hash[CC_SHA1_DIGEST_LENGTH];
+    uint8_t hash[20];
+#if defined(__APPLE__)
     CC_SHA1_CTX sha;
     CC_SHA1_Init(&sha);
     CC_SHA1_Update(&sha, name, strlen(name));
     CC_SHA1_Update(&sha, k_nid_suffix, sizeof(k_nid_suffix));
     CC_SHA1_Final(hash, &sha);
+#else
+    mbedtls_sha1_context sha;
+    mbedtls_sha1_init(&sha);
+    mbedtls_sha1_starts(&sha);
+    mbedtls_sha1_update(&sha, (const unsigned char *)name, strlen(name));
+    mbedtls_sha1_update(&sha, k_nid_suffix, sizeof(k_nid_suffix));
+    mbedtls_sha1_finish(&sha, hash);
+    mbedtls_sha1_free(&sha);
+#endif
 
     uint8_t rev[8];
     for (int i = 0; i < 8; i++) {

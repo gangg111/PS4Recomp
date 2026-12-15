@@ -3,16 +3,28 @@
 // libSceJpegEnc, ported from shadPS4 (src/core/libraries/jpeg/jpegenc.cpp): the same create and
 // encode parameter checks, handle layout and memory size. shadPS4 stops after the checks and
 // reports the whole output buffer as the JPEG without writing it; this port encodes with the
-// macOS ImageIO JPEG encoder:
+// macOS ImageIO JPEG encoder there and stb_image_write elsewhere:
 //  * compression_ratio is used as the quality in percent (1..100, 0 counts as 100);
-//  * the encoder chooses its own chroma subsampling, and restart_interval / the MJPEG mode
+//  * the encoder chooses its own chroma subsampling (stb_image_write: 4:4:4 from quality 90,
+//    4:2:0 below), and restart_interval / the MJPEG mode
 //    are not applied;
 //  * a JPEG larger than jpeg_size fails with INVALID_SIZE and nothing is written.
 
 #include "ps4_jpegenc.h"
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#else
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+// The static stb build leaves the API functions this file does not call unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include <stb_image_write.h>
+#pragma clang diagnostic pop
+#endif
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -136,6 +148,7 @@ static void yuyv_to_rgbx(const uint8_t *src, uint32_t pitch, uint32_t width, uin
     }
 }
 
+#if defined(__APPLE__)
 // A CGImage over the guest pixels (YUYV goes through *converted, which the caller frees).
 static CGImageRef create_source_image(const OrbisJpegEncEncodeParam *p, const uint8_t *pixels, uint8_t **converted) {
     size_t bits_per_pixel = 32;
@@ -174,6 +187,63 @@ static CGImageRef create_source_image(const OrbisJpegEncEncodeParam *p, const ui
     CGColorSpaceRelease(cs);
     return img;
 }
+#else
+typedef struct {
+    uint8_t *data;
+    size_t len, cap;
+    bool failed;
+} JpegOut;
+
+static void append_out(void *context, void *data, int size) {
+    JpegOut *o = context;
+    if (o->failed || size <= 0) return;
+    if (o->len + (size_t)size > o->cap) {
+        size_t cap = o->cap ? o->cap * 2 : 65536;
+        while (cap < o->len + (size_t)size) cap *= 2;
+        uint8_t *grown = realloc(o->data, cap);
+        if (!grown) {
+            o->failed = true;
+            return;
+        }
+        o->data = grown;
+        o->cap = cap;
+    }
+    memcpy(o->data + o->len, data, (size_t)size);
+    o->len += (size_t)size;
+}
+
+// The guest pixels as packed R,G,B,X (or Y for Y8) rows, which stb_image_write takes; NULL when
+// out of memory. *comp is the number of bytes per pixel.
+static uint8_t *packed_pixels(const OrbisJpegEncEncodeParam *p, const uint8_t *pixels, int *comp) {
+    const size_t w = p->image_width, h = p->image_height;
+    *comp = p->pixel_format == ORBIS_JPEG_ENC_PIXEL_FORMAT_Y8 ? 1 : 4;
+    uint8_t *out = malloc(w * h * (size_t)*comp);
+    if (!out) return NULL;
+    switch (p->pixel_format) {
+    case ORBIS_JPEG_ENC_PIXEL_FORMAT_Y8U8Y8V8:
+        yuyv_to_rgbx(pixels, p->image_pitch, p->image_width, p->image_height, out);
+        break;
+    case ORBIS_JPEG_ENC_PIXEL_FORMAT_Y8:
+        for (size_t y = 0; y < h; y++) memcpy(out + y * w, pixels + y * p->image_pitch, w);
+        break;
+    default: {
+        const bool bgra = p->pixel_format == ORBIS_JPEG_ENC_PIXEL_FORMAT_B8G8R8A8;
+        for (size_t y = 0; y < h; y++) {
+            const uint8_t *src = pixels + y * p->image_pitch;
+            uint8_t *dst = out + y * w * 4;
+            for (size_t x = 0; x < w; x++) {
+                dst[x * 4 + 0] = src[x * 4 + (bgra ? 2 : 0)];
+                dst[x * 4 + 1] = src[x * 4 + 1];
+                dst[x * 4 + 2] = src[x * 4 + (bgra ? 0 : 2)];
+                dst[x * 4 + 3] = 0xFF;
+            }
+        }
+        break;
+    }
+    }
+    return out;
+}
+#endif
 
 int32_t sceJpegEncEncode(uint8_t *mem, uint64_t handle, const OrbisJpegEncEncodeParam *param,
                          OrbisJpegEncOutputInfo *output_info) {
@@ -182,6 +252,32 @@ int32_t sceJpegEncEncode(uint8_t *mem, uint64_t handle, const OrbisJpegEncEncode
     if (valid != 0) return valid;
     if (param->image_width == 0 || param->image_height == 0) return ORBIS_JPEG_ENC_ERROR_INVALID_PARAM;
 
+    const uint32_t ratio = param->compression_ratio == 0 ? 100 : param->compression_ratio;
+#if !defined(__APPLE__)
+    int comp = 0;
+    uint8_t *packed = packed_pixels(param, gaddr(mem, param->image), &comp);
+    if (!packed) return ORBIS_JPEG_ENC_ERROR_INVALID_PARAM;
+    JpegOut out = {0};
+    const bool ok = stbi_write_jpg_to_func(append_out, &out, (int)param->image_width, (int)param->image_height, comp,
+                                           packed, ratio > 100 ? 100 : (int)ratio) != 0 &&
+                    !out.failed;
+    free(packed);
+    int32_t rc = ORBIS_JPEG_ENC_ERROR_INVALID_PARAM;
+    if (ok) {
+        if (out.len > param->jpeg_size) {
+            rc = ORBIS_JPEG_ENC_ERROR_INVALID_SIZE;
+        } else {
+            memcpy(gaddr(mem, param->jpeg), out.data, out.len);
+            if (output_info) {
+                output_info->size = (uint32_t)out.len;
+                output_info->height = param->image_height;
+            }
+            rc = 0;
+        }
+    }
+    free(out.data);
+    return rc;
+#else
     uint8_t *converted = NULL;
     CGImageRef img = create_source_image(param, gaddr(mem, param->image), &converted);
     if (!img) {
@@ -192,7 +288,6 @@ int32_t sceJpegEncEncode(uint8_t *mem, uint64_t handle, const OrbisJpegEncEncode
     CGImageDestinationRef dest = out ? CGImageDestinationCreateWithData(out, CFSTR("public.jpeg"), 1, NULL) : NULL;
     int32_t rc = ORBIS_JPEG_ENC_ERROR_INVALID_PARAM;
     if (dest) {
-        const uint32_t ratio = param->compression_ratio == 0 ? 100 : param->compression_ratio;
         const double quality = (ratio > 100 ? 100 : ratio) / 100.0;
         CFNumberRef q = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &quality);
         const void *keys[] = {kCGImageDestinationLossyCompressionQuality};
@@ -222,6 +317,7 @@ int32_t sceJpegEncEncode(uint8_t *mem, uint64_t handle, const OrbisJpegEncEncode
     CGImageRelease(img);
     free(converted);
     return rc;
+#endif
 }
 
 // Shims: parameter structures are read from guest memory; NULL pointers stay NULL.
