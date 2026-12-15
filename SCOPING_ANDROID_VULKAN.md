@@ -189,14 +189,26 @@ Order:
    frameworks: JPEG decode/encode on stb_image/stb_image_write, P2P crypto and the sysmodule
    NID hash on mbedTLS, libSceAudiodec AAC and the music player file decoder on FFmpeg,
    microphone input and music player output on AAudio, curl given the system CA directory
-   (`/apex/com.android.conscrypt/cacerts`). Evidence: with the libraries, every runtime source
-   except the H.264/HEVC decode core passes NDK clang `-fsyntax-only`; `tests/media_port_test`
+   (`/apex/com.android.conscrypt/cacerts`). Evidence: with the libraries, all 166 runtime
+   sources pass NDK clang `-fsyntax-only`; `tests/media_port_test`
    passes 21 of 21 checks on the Fold7 (known answers from Pillow and Python `cryptography`,
    AAC levels and frequencies per channel), and a negative control (audiodec channels swapped)
    fails exactly the two level checks; the upstream `tests/avplayer_test` and
-   `tests/avplayer_audio_test` pass on the Fold7 against FFmpeg 9.1. Open: the H.264/HEVC decode
-   core (`ps4_h264_vt.c`, VideoToolbox) needs a decision between FFmpeg software decoding and
-   MediaCodec; `ps4_audioout.c` (game audio output) has no host output off Apple yet;
+   `tests/avplayer_audio_test` pass on the Fold7 against FFmpeg 9.1.
+
+   Video: the H.264/HEVC decode core (`ps4_h264_vt.c`) drives the platform decoder through the
+   NDK `AMediaCodec` (link `-lmediandk`), synchronously in ByteBuffer mode with
+   COLOR_FormatYUV420Flexible output read through the codec's MediaImage2 layout. Measured on
+   the Fold7 first (c2.qti.avc / c2.qti.hevc): an AImageReader surface gets the vendor's UBWC
+   format (0x7fa30c06), not readable by the CPU; `low-latency` does not shorten the 3 to 4 access
+   unit pipeline delay; Main10 comes out as 8-bit. `tests/vdec_android_test` (streams, display
+   order and reference pictures from x264/x265 and FFmpeg via `make_streams.py`) passes on the
+   Fold7: H.264 with a mid-stream size change and HEVC are bit exact against FFmpeg, Main10
+   within 1; one picture per access unit, display order and tags, decoding after finish and
+   after reset, a damaged access unit; with `--negative` it fails. A bare executable must start
+   the binder thread pool itself (an app process has it).
+
+   Open: `ps4_audioout.c` (game audio output) has no host output off Apple yet;
    `tests/font_test` loads a macOS system font and was not run.
 4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).
 5. Gate: both lines exact, the `sceKernelUsleep` gap measured (~2.0 s), the process alive in its

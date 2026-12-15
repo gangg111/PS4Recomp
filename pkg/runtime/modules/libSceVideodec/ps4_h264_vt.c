@@ -285,12 +285,47 @@ void h264_au_census(const uint8_t *au, size_t size, H264AuCensus *out) {
     }
 }
 
+// The decoder backend: VideoToolbox on macOS, the platform decoder through the NDK's AMediaCodec on
+// Android. Bitstream parsing, picture order and the picture queues are shared.
 #if defined(__APPLE__)
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
+#elif defined(__ANDROID__)
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaFormat.h>
+#include <time.h>
 
-// Per access unit, travels through VideoToolbox as the sourceFrameRefCon.
+// MediaImage2 (frameworks/native/headers/media_plugin/media/hardware/VideoAPI.h): the layout of
+// a flexible YUV output buffer, which MediaCodec puts in the output format as "image-data".
+#define MC_IMAGE_TYPE_YUV 1
+typedef struct McPlane {
+    uint32_t offset;
+    int32_t col_inc;
+    int32_t row_inc;
+    uint32_t horiz_subsampling;
+    uint32_t vert_subsampling;
+} McPlane;
+typedef struct McImage {
+    int32_t type;
+    uint32_t num_planes;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bit_depth;
+    uint32_t bit_depth_allocated;
+    McPlane plane[4];
+} McImage;
+typedef struct McLayout {
+    bool valid;
+    McImage img;
+    uint32_t left, top, width, height; // the visible picture (crop rectangle)
+} McLayout;
+#else
+#error "the H.264 decode core needs VideoToolbox (macOS) or MediaCodec (Android)"
+#endif
+
+// Per access unit. VideoToolbox carries it as the sourceFrameRefCon; MediaCodec carries its seq
+// as the presentation time.
 typedef struct AuTag {
     int64_t pts;
     int64_t dts;
@@ -300,22 +335,33 @@ typedef struct AuTag {
     HevcSpsInfo hevc;
     H264AuFlags au;
     int32_t poc;
+    bool have_poc;
     bool new_sequence; // H.264 IDR, HEVC IRAP with NoRaslOutputFlag: the POC sequence restarts
     uint32_t reorder_depth;
     // Lifetime: one reference for the decoder (dropped once the outcome of the access unit is
     // known) and one for VideoToolbox's callback. Both fields are protected by q_lock.
     int refs;
     bool delivered; // a picture (decoded or error) was queued for this access unit
+    uint64_t seq;   // MediaCodec: submission number, sent as the presentation time
+    uint32_t gen;   // MediaCodec: POC sequences started before this access unit
     struct AuTag *next_pending;
 } AuTag;
 
 struct H264VtDecoder {
     char tag[32];
     H264VtCodec codec;
-    pthread_mutex_t dec_lock; // session, parameter sets, AVCC scratch
+    pthread_mutex_t dec_lock; // session, parameter sets, sample scratch
+#if defined(__APPLE__)
     VTDecompressionSessionRef session;
     CMVideoFormatDescriptionRef fmt;
     OSType session_pixfmt; // pixel format the session outputs
+#else
+    AMediaCodec *session;
+    bool inband_params; // the next access unit carries the parameter sets (after a flush)
+    uint64_t next_seq;  // presentation time of the next access unit, to find its tag again
+    uint32_t gen;       // POC sequences started
+    McLayout out;       // layout of the codec's output buffers
+#endif
     uint8_t vps[512]; // HEVC only
     size_t vps_len;
     uint8_t sps[1024];
@@ -340,13 +386,14 @@ struct H264VtDecoder {
     int32_t prev_poc_lsb;
     uint32_t prev_frame_num_offset;
     uint32_t prev_frame_num;
-    uint8_t *avcc;
+    uint8_t *avcc; // the sample without parameter sets: AVCC for VideoToolbox, Annex-B for MediaCodec
     size_t avcc_cap;
     AuTag *pending; // submitted access units whose picture has not come back yet
     bool warned_no_session;
 
     pthread_mutex_t q_lock; // picture queues
-    // VideoToolbox hands pictures out in decode order; they wait here, sorted by POC, until
+    // VideoToolbox hands pictures out in decode order (MediaCodec in output order, which this
+    // keeps); they wait here, sorted by POC, until
     // more than reorder_depth are held (or a flush), then move to the output queue below.
     H264VtFrame *held;
     int held_count;
@@ -406,9 +453,11 @@ static void sps_dims(const H264SpsInfo *s, uint32_t *w, uint32_t *h) {
 // 1 per frame and writes no VUI max_num_reorder_frames, where the bound alone would be
 // MaxDpbFrames (8-16 pictures of delay); x264 steps by 2 but writes the VUI value. A picture
 // that starts a new POC sequence (H.264 IDR, HEVC IDR / BLA / first CRA) comes after a full
-// flush and leaves at once.
+// flush and leaves at once; with MediaCodec, which is not drained there, the pictures still held
+// leave before it.
 static void hold_locked(H264VtDecoder *d, H264VtFrame *f, uint32_t depth, bool new_sequence) {
-    if (new_sequence && !d->held) {
+    if (new_sequence) {
+        while (d->held) release_one_locked(d);
         f->next = NULL;
         d->held = f;
         d->held_count = 1;
@@ -425,17 +474,26 @@ static void hold_locked(H264VtDecoder *d, H264VtFrame *f, uint32_t depth, bool n
     while (d->held && d->have_last_out && d->held->poc == d->last_out_poc + 1) release_one_locked(d);
 }
 
-// Queues the picture of the tag's access unit: decoded (image) or an error picture (NULL).
-// q_lock held. Returns false if the tag already had its picture.
-static bool deliver_locked(H264VtDecoder *d, AuTag *t, CVImageBufferRef image) {
-    if (t->delivered) return false;
+static void pixbuf_release(void *pixbuf);
+
+// Queues the picture of the tag's access unit: decoded (pixbuf, a reference the call takes over,
+// width x height) or an error picture (NULL). q_lock held. Returns false, and releases pixbuf, if
+// the tag already had its picture.
+static bool deliver_locked(H264VtDecoder *d, AuTag *t, void *pixbuf, uint32_t width, uint32_t height) {
+    if (t->delivered) {
+        if (pixbuf) pixbuf_release(pixbuf);
+        return false;
+    }
     t->delivered = true;
     H264VtFrame *f = (H264VtFrame *)calloc(1, sizeof(*f));
-    if (!f) return true;
-    if (image) {
-        f->pixbuf = (void *)CVPixelBufferRetain(image);
-        f->width = (uint32_t)CVPixelBufferGetWidth(image);
-        f->height = (uint32_t)CVPixelBufferGetHeight(image);
+    if (!f) {
+        if (pixbuf) pixbuf_release(pixbuf);
+        return true;
+    }
+    if (pixbuf) {
+        f->pixbuf = pixbuf;
+        f->width = width;
+        f->height = height;
     } else {
         f->error = true;
         if (t->codec == H264VT_CODEC_HEVC) hevc_sps_dims(&t->hevc, &f->width, &f->height);
@@ -457,6 +515,9 @@ static void tag_unref_locked(AuTag *t) {
     if (--t->refs == 0) free(t);
 }
 
+#if defined(__APPLE__)
+static void pixbuf_release(void *pixbuf) { CVPixelBufferRelease((CVPixelBufferRef)pixbuf); }
+
 static void output_cb(void *refcon, void *frame_refcon, OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image,
                       CMTime pts, CMTime duration) {
     (void)pts;
@@ -467,7 +528,11 @@ static void output_cb(void *refcon, void *frame_refcon, OSStatus status, VTDecod
     pthread_mutex_lock(&d->q_lock);
     uint64_t n = failed ? d->errors++ : 0;
     if (t) {
-        deliver_locked(d, t, failed ? NULL : image);
+        if (failed)
+            deliver_locked(d, t, NULL, 0, 0);
+        else
+            deliver_locked(d, t, (void *)CVPixelBufferRetain(image), (uint32_t)CVPixelBufferGetWidth(image),
+                           (uint32_t)CVPixelBufferGetHeight(image));
         tag_unref_locked(t);
     }
     pthread_mutex_unlock(&d->q_lock);
@@ -475,6 +540,7 @@ static void output_cb(void *refcon, void *frame_refcon, OSStatus status, VTDecod
         fprintf(stderr, "[%s] VideoToolbox decode error %d (flags 0x%x): error picture\n", d->tag, (int)status,
                 (unsigned)flags);
 }
+#endif
 
 // Settles the decoder's reference of every pending access unit. With fail_undelivered, an access
 // unit whose picture never came back (after FinishDelayedFrames) gets an error picture; otherwise
@@ -486,7 +552,7 @@ static void settle_pending(H264VtDecoder *d, bool fail_undelivered) {
         AuTag *t = *pp;
         if (t->delivered || fail_undelivered) {
             if (!t->delivered) {
-                deliver_locked(d, t, NULL);
+                deliver_locked(d, t, NULL, 0, 0);
                 fprintf(stderr, "[%s] no picture for access unit %llu: error picture\n", d->tag,
                         (unsigned long long)t->attached);
             }
@@ -498,6 +564,15 @@ static void settle_pending(H264VtDecoder *d, bool fail_undelivered) {
     }
     pthread_mutex_unlock(&d->q_lock);
 }
+
+// Backend, defined below.
+static void destroy_session(H264VtDecoder *d);
+static bool create_session(H264VtDecoder *d);
+// Hands out every picture the session still holds (the next access unit continues the stream).
+static void drain_session(H264VtDecoder *d);
+// Before the access unit that starts a new POC sequence. dec_lock held.
+static void sequence_barrier(H264VtDecoder *d);
+static int submit_au(H264VtDecoder *d, AuTag *t, size_t len);
 
 H264VtDecoder *h264vt_create(const char *log_tag) { return h264vt_create_codec(log_tag, H264VT_CODEC_AVC); }
 
@@ -513,6 +588,20 @@ H264VtDecoder *h264vt_create_codec(const char *log_tag, H264VtCodec codec) {
     return d;
 }
 
+#if defined(__APPLE__)
+static void drain_session(H264VtDecoder *d) {
+    if (!d->session) return;
+    VTDecompressionSessionFinishDelayedFrames(d->session);
+    VTDecompressionSessionWaitForAsynchronousFrames(d->session);
+}
+
+// Every earlier picture is shown before the new sequence's first one.
+static void sequence_barrier(H264VtDecoder *d) {
+    drain_session(d);
+    settle_pending(d, true);
+    release_all(d);
+}
+
 static void destroy_session(H264VtDecoder *d) {
     if (d->session) {
         VTDecompressionSessionFinishDelayedFrames(d->session);
@@ -526,6 +615,7 @@ static void destroy_session(H264VtDecoder *d) {
         d->fmt = NULL;
     }
 }
+#endif
 
 static void drop_queue(H264VtDecoder *d) {
     release_all(d);
@@ -548,6 +638,7 @@ void h264vt_destroy(H264VtDecoder *d) {
 
 static const char *codec_name(const H264VtDecoder *d) { return d->codec == H264VT_CODEC_HEVC ? "HEVC" : "H.264"; }
 
+#if defined(__APPLE__)
 static bool create_session(H264VtDecoder *d) {
     CMVideoFormatDescriptionRef fmt = NULL;
     OSStatus st;
@@ -600,6 +691,419 @@ static bool create_session(H264VtDecoder *d) {
     fprintf(stderr, "[%s] VideoToolbox %s session %dx%d\n", d->tag, codec_name(d), dim.width, dim.height);
     return true;
 }
+#else
+// The platform decoder through the NDK (AMediaCodec), in synchronous ByteBuffer mode: every
+// call into the codec happens on the decoding thread under dec_lock, so the pictures a decode
+// call makes ready are known when it returns, as with VideoToolbox. Output is requested as
+// COLOR_FormatYUV420Flexible, for which the codec picks a layout the CPU can read and describes it
+// in the output format; a surface would get the vendor's tiled or compressed format instead.
+
+// MediaCodecInfo.CodecCapabilities color formats.
+#define MC_COLOR_FORMAT_FLEXIBLE 0x7F420888
+#define MC_COLOR_FORMAT_PLANAR 19     // COLOR_FormatYUV420Planar (I420)
+#define MC_COLOR_FORMAT_SEMIPLANAR 21 // COLOR_FormatYUV420SemiPlanar (NV12)
+#define MC_INPUT_TIMEOUT_US 1000000   // the codec frees an input buffer while outputs are taken
+#define MC_DRAIN_TIMEOUT_US 2000000   // end of stream after the last input
+#define MC_POLL_US 10000
+
+static void pixbuf_release(void *pixbuf) { free(pixbuf); }
+
+static int64_t mono_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+static void destroy_session(H264VtDecoder *d) {
+    if (d->session) {
+        AMediaCodec_stop(d->session);
+        AMediaCodec_delete(d->session);
+        d->session = NULL;
+    }
+    d->out.valid = false;
+}
+
+// Reads the layout of the output buffers: the MediaImage2 record ("image-data") that comes with
+// a flexible format, else the stride and slice height of a planar or semi-planar format.
+static void read_output_format(H264VtDecoder *d) {
+    d->out.valid = false;
+    AMediaFormat *f = AMediaCodec_getOutputFormat(d->session);
+    if (!f) return;
+    McLayout l;
+    memset(&l, 0, sizeof(l));
+    int32_t w = 0, h = 0, cl = 0, ct = 0, cr = -1, cb = -1, cf = 0;
+    AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_WIDTH, &w);
+    AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_HEIGHT, &h);
+    AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, &cf);
+    if (!AMediaFormat_getRect(f, AMEDIAFORMAT_KEY_DISPLAY_CROP, &cl, &ct, &cr, &cb)) {
+        cl = ct = 0;
+        cr = w - 1;
+        cb = h - 1;
+    }
+    void *img = NULL;
+    size_t img_size = 0;
+    bool ok;
+    if (AMediaFormat_getBuffer(f, "image-data", &img, &img_size) && img_size >= sizeof(McImage)) {
+        memcpy(&l.img, img, sizeof(McImage));
+        ok = l.img.type == MC_IMAGE_TYPE_YUV && l.img.num_planes == 3 &&
+             (l.img.bit_depth_allocated == 8 || l.img.bit_depth_allocated == 16);
+        for (int p = 0; ok && p < 3; p++) {
+            const McPlane *pl = &l.img.plane[p];
+            const uint32_t sub = p ? 2 : 1;
+            ok = pl->col_inc > 0 && pl->row_inc > 0 && pl->horiz_subsampling == sub && pl->vert_subsampling == sub;
+        }
+    } else if (cf == MC_COLOR_FORMAT_PLANAR || cf == MC_COLOR_FORMAT_SEMIPLANAR) {
+        int32_t stride = w, slice = h;
+        AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_STRIDE, &stride);
+        AMediaFormat_getInt32(f, AMEDIAFORMAT_KEY_SLICE_HEIGHT, &slice);
+        if (stride < w) stride = w;
+        if (slice < h) slice = h;
+        const uint32_t ysize = (uint32_t)stride * (uint32_t)slice;
+        l.img.type = MC_IMAGE_TYPE_YUV;
+        l.img.num_planes = 3;
+        l.img.bit_depth = l.img.bit_depth_allocated = 8;
+        l.img.plane[0] = (McPlane){0, 1, stride, 1, 1};
+        if (cf == MC_COLOR_FORMAT_SEMIPLANAR) {
+            l.img.plane[1] = (McPlane){ysize, 2, stride, 2, 2};
+            l.img.plane[2] = (McPlane){ysize + 1, 2, stride, 2, 2};
+        } else {
+            l.img.plane[1] = (McPlane){ysize, 1, stride / 2, 2, 2};
+            l.img.plane[2] = (McPlane){ysize + ysize / 4, 1, stride / 2, 2, 2};
+        }
+        ok = true;
+    } else {
+        ok = false;
+    }
+    if (ok && cl >= 0 && ct >= 0 && cr >= cl && cb >= ct) {
+        l.left = (uint32_t)cl;
+        l.top = (uint32_t)ct;
+        l.width = (uint32_t)(cr - cl + 1);
+        l.height = (uint32_t)(cb - ct + 1);
+        l.valid = true;
+        d->out = l;
+    } else {
+        const McPlane *p = l.img.plane;
+        fprintf(stderr,
+                "[%s] MediaCodec output layout not readable (color format 0x%x, image type %d, %u planes, %u/%u "
+                "bits, planes %u/%d/%d/%u/%u %u/%d/%d/%u/%u %u/%d/%d/%u/%u, crop %d,%d-%d,%d): error pictures\n",
+                d->tag, (unsigned)cf, l.img.type, l.img.num_planes, l.img.bit_depth, l.img.bit_depth_allocated,
+                p[0].offset, p[0].col_inc, p[0].row_inc, p[0].horiz_subsampling, p[0].vert_subsampling, p[1].offset,
+                p[1].col_inc, p[1].row_inc, p[1].horiz_subsampling, p[1].vert_subsampling, p[2].offset,
+                p[2].col_inc, p[2].row_inc, p[2].horiz_subsampling, p[2].vert_subsampling, cl, ct, cr, cb);
+    }
+    AMediaFormat_delete(f);
+}
+
+// One sample of a plane, rounded to 8 bits when it is stored in 16 (high bits, as P010).
+static inline uint8_t sample(const uint8_t *p, bool wide) {
+    if (!wide) return *p;
+    const uint32_t v = (((uint32_t)p[1] << 8 | p[0]) + 0x80u) >> 8;
+    return (uint8_t)(v > 255 ? 255 : v);
+}
+
+// Last byte a plane of the cropped picture touches, plus one.
+static uint64_t plane_end(const McLayout *l, const McPlane *pl, uint32_t w, uint32_t h, bool wide) {
+    const uint32_t x0 = l->left / pl->horiz_subsampling, y0 = l->top / pl->vert_subsampling;
+    return pl->offset + (uint64_t)(y0 + h - 1) * (uint32_t)pl->row_inc + (uint64_t)(x0 + w - 1) * (uint32_t)pl->col_inc +
+           (wide ? 2 : 1);
+}
+
+// Copies a decoded picture into a new linear NV12 buffer in the output layout of the core (see
+// h264vt_copy_nv12). Returns NULL when the buffer is smaller than its layout says.
+static uint8_t *copy_picture(const McLayout *l, const uint8_t *src, size_t size) {
+    const uint32_t w = l->width, h = l->height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+    const bool wide = l->img.bit_depth_allocated == 16;
+    const McPlane *py = &l->img.plane[0], *pu = &l->img.plane[1], *pv = &l->img.plane[2];
+    if (plane_end(l, py, w, h, wide) > size || plane_end(l, pu, cw, ch, wide) > size ||
+        plane_end(l, pv, cw, ch, wide) > size)
+        return NULL;
+    const uint32_t pitch = h264vt_pitch(w), ah = h264vt_aligned_height(h);
+    uint8_t *dst = (uint8_t *)malloc((size_t)h264vt_nv12_size(w, h));
+    if (!dst) return NULL;
+    for (uint32_t r = 0; r < ah; r++) {
+        const uint8_t *s = src + py->offset + (size_t)(l->top + (r < h ? r : h - 1)) * (uint32_t)py->row_inc +
+                           (size_t)l->left * (uint32_t)py->col_inc;
+        uint8_t *o = dst + (size_t)r * pitch;
+        if (!wide && py->col_inc == 1) {
+            memcpy(o, s, w);
+        } else {
+            for (uint32_t c = 0; c < w; c++) o[c] = sample(s + (size_t)c * (uint32_t)py->col_inc, wide);
+        }
+    }
+    uint8_t *dst_c = dst + (size_t)pitch * ah;
+    // Interleaved U, V with the same steps (NV12): one copy per row.
+    const bool nv12 = !wide && pu->col_inc == 2 && pv->col_inc == 2 && pu->row_inc == pv->row_inc &&
+                      pv->offset == pu->offset + 1;
+    for (uint32_t r = 0; r < ah / 2; r++) {
+        const size_t sr = l->top / 2 + (r < ch ? r : ch - 1);
+        const uint8_t *u = src + pu->offset + sr * (uint32_t)pu->row_inc + (size_t)(l->left / 2) * (uint32_t)pu->col_inc;
+        const uint8_t *v = src + pv->offset + sr * (uint32_t)pv->row_inc + (size_t)(l->left / 2) * (uint32_t)pv->col_inc;
+        uint8_t *o = dst_c + (size_t)r * pitch;
+        if (nv12) {
+            memcpy(o, u, 2 * (size_t)cw);
+        } else {
+            for (uint32_t c = 0; c < cw; c++) {
+                o[2 * c] = sample(u + (size_t)c * (uint32_t)pu->col_inc, wide);
+                o[2 * c + 1] = sample(v + (size_t)c * (uint32_t)pv->col_inc, wide);
+            }
+        }
+    }
+    return dst;
+}
+
+// Before tag t gets its picture: the codec hands pictures out in output order (all of a POC
+// sequence before the next one, then by POC), so an access unit submitted before t that is still
+// waiting and belongs to an earlier sequence, or has a lower POC, was dropped by the codec. It
+// gets an error picture first. q_lock held.
+static void fail_skipped_locked(H264VtDecoder *d, const AuTag *t) {
+    for (;;) {
+        AuTag *lost = NULL;
+        for (AuTag *u = d->pending; u; u = u->next_pending) {
+            if (u->delivered || u->seq >= t->seq) continue;
+            const bool skipped = u->gen < t->gen || (u->gen == t->gen && u->have_poc && t->have_poc && u->poc < t->poc);
+            if (skipped && (!lost || u->seq < lost->seq)) lost = u;
+        }
+        if (!lost) return;
+        deliver_locked(d, lost, NULL, 0, 0);
+        if (d->errors++ < 8)
+            fprintf(stderr, "[%s] MediaCodec dropped access unit %llu: error picture\n", d->tag,
+                    (unsigned long long)lost->attached);
+    }
+}
+
+// The picture of output buffer index. dec_lock held.
+static void take_output(H264VtDecoder *d, size_t index, const AMediaCodecBufferInfo *info) {
+    AuTag *t = NULL;
+    pthread_mutex_lock(&d->q_lock);
+    for (AuTag *u = d->pending; u; u = u->next_pending)
+        if (u->seq == (uint64_t)info->presentationTimeUs) t = u;
+    pthread_mutex_unlock(&d->q_lock);
+    if (!t || t->delivered) {
+        fprintf(stderr, "[%s] MediaCodec output with no access unit waiting (time %lld)\n", d->tag,
+                (long long)info->presentationTimeUs);
+        return;
+    }
+    // Tags are freed only under dec_lock (settle_pending), so t stays valid without q_lock.
+    size_t cap = 0;
+    const uint8_t *buf = AMediaCodec_getOutputBuffer(d->session, index, &cap);
+    uint8_t *pic = NULL;
+    if (buf && d->out.valid && info->offset >= 0 && (size_t)info->offset + (size_t)info->size <= cap)
+        pic = copy_picture(&d->out, buf + info->offset, (size_t)info->size);
+    pthread_mutex_lock(&d->q_lock);
+    fail_skipped_locked(d, t);
+    deliver_locked(d, t, pic, d->out.width, d->out.height);
+    const uint64_t n = pic ? 0 : d->errors++;
+    pthread_mutex_unlock(&d->q_lock);
+    if (!pic && n < 8) fprintf(stderr, "[%s] MediaCodec picture could not be read: error picture\n", d->tag);
+    settle_pending(d, false);
+}
+
+// Takes the pictures the codec has finished: waits up to timeout_us for the first, then takes
+// what is there. With until_eos, waits (up to timeout_us in all) for the end-of-stream output.
+// Returns false when that did not come or the codec failed. dec_lock held.
+static bool pump(H264VtDecoder *d, int64_t timeout_us, bool until_eos) {
+    const int64_t deadline = mono_us() + timeout_us;
+    int64_t wait = until_eos ? (timeout_us < MC_POLL_US ? timeout_us : MC_POLL_US) : timeout_us;
+    for (;;) {
+        AMediaCodecBufferInfo info;
+        const ssize_t i = AMediaCodec_dequeueOutputBuffer(d->session, &info, wait);
+        if (i == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+            read_output_format(d);
+            continue;
+        }
+        if (i == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+        if (i >= 0) {
+            if (info.size > 0) take_output(d, (size_t)i, &info);
+            AMediaCodec_releaseOutputBuffer(d->session, (size_t)i, false);
+            if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) return true;
+        } else if (i != AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+            fprintf(stderr, "[%s] AMediaCodec_dequeueOutputBuffer: %zd\n", d->tag, i);
+            return false;
+        } else if (!until_eos) {
+            return true;
+        }
+        if (!until_eos) {
+            wait = 0;
+        } else {
+            const int64_t left = deadline - mono_us();
+            if (left <= 0) return false;
+            wait = left < MC_POLL_US ? left : MC_POLL_US;
+        }
+    }
+}
+
+// An input buffer index, taking outputs while the codec has none free. -1 on timeout or failure.
+static ssize_t input_index(H264VtDecoder *d) {
+    const int64_t deadline = mono_us() + MC_INPUT_TIMEOUT_US;
+    for (;;) {
+        const ssize_t i = AMediaCodec_dequeueInputBuffer(d->session, 0);
+        if (i >= 0) return i;
+        if (i != AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+            fprintf(stderr, "[%s] AMediaCodec_dequeueInputBuffer: %zd\n", d->tag, i);
+            return -1;
+        }
+        if (mono_us() >= deadline) {
+            fprintf(stderr, "[%s] MediaCodec has no free input buffer\n", d->tag);
+            return -1;
+        }
+        if (!pump(d, MC_POLL_US, false)) return -1;
+    }
+}
+
+// Sends the end of stream and takes every picture still in the codec; then flushes it (flush)
+// so decoding can go on. On failure the codec is dropped and made again at the next access unit.
+static bool drain_codec(H264VtDecoder *d, bool flush) {
+    if (!d->session) return true;
+    const ssize_t i = input_index(d);
+    const bool ok = i >= 0 &&
+                    AMediaCodec_queueInputBuffer(d->session, (size_t)i, 0, 0, d->next_seq,
+                                                 AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) == AMEDIA_OK &&
+                    pump(d, MC_DRAIN_TIMEOUT_US, true);
+    if (!ok) {
+        fprintf(stderr, "[%s] MediaCodec did not finish the stream: codec dropped\n", d->tag);
+        destroy_session(d);
+        d->params_dirty = true;
+        return false;
+    }
+    if (flush) {
+        if (AMediaCodec_flush(d->session) != AMEDIA_OK) {
+            fprintf(stderr, "[%s] AMediaCodec_flush failed: codec dropped\n", d->tag);
+            destroy_session(d);
+            d->params_dirty = true;
+            return false;
+        }
+        // Codec-specific data may not survive a flush: the parameter sets go in band again.
+        d->inband_params = true;
+    }
+    return true;
+}
+
+static void drain_session(H264VtDecoder *d) { drain_codec(d, true); }
+
+// The codec puts out every picture of a POC sequence before the first of the next one, so it
+// keeps decoding; tags carry the sequence number (gen) to tell dropped pictures (see
+// fail_skipped_locked).
+static void sequence_barrier(H264VtDecoder *d) { d->gen++; }
+
+// The kept parameter sets in Annex-B form (VPS, SPS, PPS for HEVC). Returns the length written,
+// 0 if cap is too small.
+static size_t param_sets(const H264VtDecoder *d, uint8_t *dst, size_t cap) {
+    const uint8_t *sets[3] = {d->vps, d->sps, d->pps};
+    const size_t sizes[3] = {d->codec == H264VT_CODEC_HEVC ? d->vps_len : 0, d->sps_len, d->pps_len};
+    size_t n = 0;
+    for (int i = 0; i < 3; i++) {
+        if (!sizes[i]) continue;
+        if (n + 4 + sizes[i] > cap) return 0;
+        dst[n] = dst[n + 1] = dst[n + 2] = 0;
+        dst[n + 3] = 1;
+        memcpy(dst + n + 4, sets[i], sizes[i]);
+        n += 4 + sizes[i];
+    }
+    return n;
+}
+
+static bool create_session(H264VtDecoder *d) {
+    if (d->session) {
+        // New parameter sets: the pictures of the old ones come out first.
+        drain_codec(d, false);
+        settle_pending(d, true);
+        destroy_session(d);
+    }
+    uint32_t w, h;
+    if (d->codec == H264VT_CODEC_HEVC) hevc_sps_dims(&d->hevc_sps, &w, &h);
+    else sps_dims(&d->sps_info, &w, &h);
+    if (!w || !h) {
+        fprintf(stderr, "[%s] no picture size in the %s SPS\n", d->tag, codec_name(d));
+        return false;
+    }
+    const char *mime = d->codec == H264VT_CODEC_HEVC ? "video/hevc" : "video/avc";
+    AMediaCodec *c = AMediaCodec_createDecoderByType(mime);
+    if (!c) {
+        fprintf(stderr, "[%s] no %s decoder\n", d->tag, mime);
+        return false;
+    }
+    AMediaFormat *f = AMediaFormat_new();
+    AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, mime);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, (int32_t)w);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, (int32_t)h);
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, MC_COLOR_FORMAT_FLEXIBLE);
+    // An access unit is at most about the raw picture (I_PCM macroblocks) plus the parameter sets.
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, (int32_t)(w * h * 2 + 4096));
+    uint8_t csd[2048];
+    if (d->codec == H264VT_CODEC_HEVC) {
+        const size_t n = param_sets(d, csd, sizeof(csd));
+        if (n) AMediaFormat_setBuffer(f, AMEDIAFORMAT_KEY_CSD_0, csd, n);
+    } else {
+        uint8_t pps[600];
+        csd[0] = csd[1] = csd[2] = 0;
+        csd[3] = 1;
+        memcpy(csd + 4, d->sps, d->sps_len);
+        pps[0] = pps[1] = pps[2] = 0;
+        pps[3] = 1;
+        memcpy(pps + 4, d->pps, d->pps_len);
+        AMediaFormat_setBuffer(f, AMEDIAFORMAT_KEY_CSD_0, csd, d->sps_len + 4);
+        AMediaFormat_setBuffer(f, AMEDIAFORMAT_KEY_CSD_1, pps, d->pps_len + 4);
+    }
+    media_status_t st = AMediaCodec_configure(c, f, NULL, NULL, 0);
+    if (st == AMEDIA_OK) st = AMediaCodec_start(c);
+    AMediaFormat_delete(f);
+    if (st != AMEDIA_OK) {
+        fprintf(stderr, "[%s] configuring the %s decoder failed: %d\n", d->tag, mime, (int)st);
+        AMediaCodec_delete(c);
+        return false;
+    }
+    d->session = c;
+    d->inband_params = false;
+    char *name = NULL;
+    if (AMediaCodec_getName(c, &name) == AMEDIA_OK) {
+        fprintf(stderr, "[%s] MediaCodec %s %s %ux%u\n", d->tag, name, codec_name(d), w, h);
+        AMediaCodec_releaseName(c, name);
+    }
+    return true;
+}
+
+// Queues the access unit in d->avcc (len bytes) for tag t, which the call takes over. dec_lock
+// held.
+static int submit_au(H264VtDecoder *d, AuTag *t, size_t len) {
+    t->seq = d->next_seq++;
+    t->gen = d->gen;
+    t->refs = 1; // the pending list
+    int rc = 0;
+    const ssize_t i = input_index(d);
+    if (i < 0) {
+        rc = H264VT_ERR_DECODE;
+    } else {
+        size_t cap = 0;
+        uint8_t *p = AMediaCodec_getInputBuffer(d->session, (size_t)i, &cap);
+        size_t n = 0;
+        if (p && d->inband_params) n = param_sets(d, p, cap);
+        if (!p || (d->inband_params && !n) || n + len > cap) {
+            fprintf(stderr, "[%s] access unit of %zu bytes does not fit the codec's input buffer (%zu)\n", d->tag,
+                    len, cap);
+            // The buffer goes back empty; the picture is an error picture.
+            AMediaCodec_queueInputBuffer(d->session, (size_t)i, 0, 0, t->seq, 0);
+            rc = H264VT_ERR_DECODE;
+        } else {
+            memcpy(p + n, d->avcc, len);
+            if (AMediaCodec_queueInputBuffer(d->session, (size_t)i, 0, n + len, t->seq, 0) == AMEDIA_OK)
+                d->inband_params = false;
+            else
+                rc = H264VT_ERR_DECODE;
+        }
+    }
+    pthread_mutex_lock(&d->q_lock);
+    if (rc) {
+        if (deliver_locked(d, t, NULL, 0, 0)) d->errors++;
+        free(t);
+    } else {
+        t->next_pending = d->pending;
+        d->pending = t;
+    }
+    pthread_mutex_unlock(&d->q_lock);
+    if (!rc && !pump(d, 0, false)) rc = H264VT_ERR_DECODE;
+    return rc;
+}
+#endif
 
 static bool append_nal(H264VtDecoder *d, size_t *len, const uint8_t *nal, size_t n) {
     if (*len + n + 4 > d->avcc_cap) {
@@ -610,10 +1114,15 @@ static bool append_nal(H264VtDecoder *d, size_t *len, const uint8_t *nal, size_t
         d->avcc_cap = cap;
     }
     uint8_t *o = d->avcc + *len;
-    o[0] = (uint8_t)(n >> 24);
+#if defined(__APPLE__)
+    o[0] = (uint8_t)(n >> 24); // 4-byte length prefix
     o[1] = (uint8_t)(n >> 16);
     o[2] = (uint8_t)(n >> 8);
     o[3] = (uint8_t)n;
+#else
+    o[0] = o[1] = o[2] = 0; // 4-byte start code
+    o[3] = 1;
+#endif
     memcpy(o + 4, nal, n);
     *len += n + 4;
     return true;
@@ -907,19 +1416,15 @@ static uint64_t emitted_count(H264VtDecoder *d) {
     return n;
 }
 
-static CMTime to_cmtime(int64_t t) { return t == H264VT_NO_TIME ? kCMTimeInvalid : CMTimeMake(t, 90000); }
 
 // Queues an error picture for an access unit that cannot be decoded at all. dec_lock held.
 static void error_picture(H264VtDecoder *d, const AuTag *proto) {
     // An IDR starts a new sequence even when it cannot be decoded: earlier pictures go first.
-    if (proto->new_sequence) {
-        settle_pending(d, true);
-        release_all(d);
-    }
+    if (proto->new_sequence) sequence_barrier(d);
     AuTag t = *proto;
     t.delivered = false;
     pthread_mutex_lock(&d->q_lock);
-    deliver_locked(d, &t, NULL);
+    deliver_locked(d, &t, NULL, 0, 0);
     d->errors++;
     pthread_mutex_unlock(&d->q_lock);
 }
@@ -940,6 +1445,7 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
     proto.attached = attached;
     proto.codec = d->codec;
     proto.poc = poc;
+    proto.have_poc = have_poc;
     proto.new_sequence = new_sequence;
     uint32_t depth;
     if (d->codec == H264VT_CODEC_HEVC) {
@@ -978,12 +1484,7 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
         goto out;
     }
     // A new POC sequence: every earlier picture is shown before it.
-    if (proto.new_sequence) {
-        VTDecompressionSessionFinishDelayedFrames(d->session);
-        VTDecompressionSessionWaitForAsynchronousFrames(d->session);
-        settle_pending(d, true);
-        release_all(d);
-    }
+    if (proto.new_sequence) sequence_barrier(d);
     AuTag *t = (AuTag *)malloc(sizeof(*t));
     if (!t) {
         rc = H264VT_ERR_NOMEM;
@@ -991,6 +1492,19 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
         goto out;
     }
     *t = proto;
+    rc = submit_au(d, t, len);
+out:
+    if (ready) *ready = (int)(emitted_count(d) - before);
+    pthread_mutex_unlock(&d->dec_lock);
+    return rc;
+}
+
+#if defined(__APPLE__)
+static CMTime to_cmtime(int64_t t) { return t == H264VT_NO_TIME ? kCMTimeInvalid : CMTimeMake(t, 90000); }
+
+// Decodes the sample in d->avcc (len bytes) for tag t, which the call takes over. dec_lock held.
+static int submit_au(H264VtDecoder *d, AuTag *t, size_t len) {
+    int rc = 0;
     t->refs = 2; // the decoder and VideoToolbox's callback
     CMBlockBufferRef bb = NULL;
     OSStatus st = CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, len, kCFAllocatorDefault, NULL, 0, len,
@@ -998,7 +1512,7 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
     if (st == noErr) st = CMBlockBufferReplaceDataBytes(d->avcc, bb, 0, len);
     CMSampleBufferRef sb = NULL;
     if (st == noErr) {
-        CMSampleTimingInfo timing = {kCMTimeInvalid, to_cmtime(pts), to_cmtime(dts)};
+        CMSampleTimingInfo timing = {kCMTimeInvalid, to_cmtime(t->pts), to_cmtime(t->dts)};
         const size_t ssz = len;
         st = CMSampleBufferCreateReady(kCFAllocatorDefault, bb, d->fmt, 1, 1, &timing, 1, &ssz, &sb);
     }
@@ -1019,7 +1533,7 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
     if (bb) CFRelease(bb);
     pthread_mutex_lock(&d->q_lock);
     if (!submitted) t->refs--; // VideoToolbox never saw the tag
-    if (st != noErr && deliver_locked(d, t, NULL)) d->errors++;
+    if (st != noErr && deliver_locked(d, t, NULL, 0, 0)) d->errors++;
     if (t->delivered) {
         tag_unref_locked(t);
     } else {
@@ -1029,19 +1543,14 @@ int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts,
         d->pending = t;
     }
     pthread_mutex_unlock(&d->q_lock);
-out:
-    if (ready) *ready = (int)(emitted_count(d) - before);
-    pthread_mutex_unlock(&d->dec_lock);
     return rc;
 }
+#endif
 
 int h264vt_finish(H264VtDecoder *d) {
     pthread_mutex_lock(&d->dec_lock);
     const uint64_t before = emitted_count(d);
-    if (d->session) {
-        VTDecompressionSessionFinishDelayedFrames(d->session);
-        VTDecompressionSessionWaitForAsynchronousFrames(d->session);
-    }
+    drain_session(d);
     settle_pending(d, true);
     release_all(d);
     // The sequence ended: the next picture is not "last + 1" of it (early release restarts at
@@ -1129,10 +1638,11 @@ int h264vt_drop_errors(H264VtDecoder *d) {
 
 void h264vt_frame_free(H264VtFrame *f) {
     if (!f) return;
-    if (f->pixbuf) CVPixelBufferRelease((CVPixelBufferRef)f->pixbuf);
+    if (f->pixbuf) pixbuf_release(f->pixbuf);
     free(f);
 }
 
+#if defined(__APPLE__)
 // One row of 10-bit samples (in the high bits of 16-bit words) rounded to 8 bits.
 static void row_10_to_8(uint8_t *dst, const uint8_t *src, uint32_t n) {
     const uint16_t *s = (const uint16_t *)(const void *)src;
@@ -1166,7 +1676,10 @@ void h264vt_copy_nv12(const H264VtFrame *f, uint8_t *dst) {
         copy_row(dst_c + (uint64_t)r * pitch, c + (size_t)(r < h / 2 ? r : h / 2 - 1) * cs, w, ten_bit);
     CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
 }
-
 #else
-#error "the H.264 decode core needs VideoToolbox (macOS)"
+// The picture is already linear NV12 in the output layout (see copy_picture).
+void h264vt_copy_nv12(const H264VtFrame *f, uint8_t *dst) {
+    if (!f->pixbuf) return; // error picture: nothing decoded
+    memcpy(dst, f->pixbuf, (size_t)h264vt_nv12_size(f->width, f->height));
+}
 #endif

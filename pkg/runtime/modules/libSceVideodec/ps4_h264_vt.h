@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Shared H.264 / HEVC decode core on VideoToolbox, used by libSceVideodec (TLOU), libSceVdecsw
+// Shared H.264 / HEVC decode core on the platform decoder (VideoToolbox on macOS, MediaCodec
+// through the NDK's AMediaCodec on Android), used by libSceVideodec (TLOU), libSceVdecsw
 // (Uncharted 4) and libSceVideodec2. It takes Annex-B access units and hands out decoded
 // pictures in display order. The codec is chosen when the decoder is created; the h264vt_
 // names predate HEVC support.
 //
 // - The parameter sets (H.264 SPS/PPS, HEVC VPS/SPS/PPS) are pulled out of the stream and turned
-//   into the CMVideoFormatDescription; the other NAL units of an access unit are re-packed as
-//   one sample with 4-byte length prefixes (AVCC / HVCC).
+//   into the CMVideoFormatDescription (MediaCodec: csd-0/csd-1, and in band after a flush); the
+//   other NAL units of an access unit are re-packed as one sample with 4-byte length prefixes
+//   (AVCC / HVCC; MediaCodec: 4-byte start codes).
 // - HEVC: the POC comes from slice_pic_order_cnt_lsb and the previous TemporalId-0 picture
 //   (8.3.1); IDR / BLA pictures, and a CRA that starts the stream or follows an end of sequence
 //   (NoRaslOutputFlag), start a new POC sequence like an H.264 IDR. The reorder depth is the
@@ -18,10 +20,17 @@
 //   up to max_num_reorder_frames pictures (VUI), or MaxDpbFrames when the VUI does not say,
 //   releasing the lowest POC first; an IDR or h264vt_finish() releases all. The movies use
 //   B-frames, so a picture can come out during a later decode call or at h264vt_finish().
+// - MediaCodec is driven synchronously too (ByteBuffer mode, every codec call on the decoding
+//   thread), so *ready of a decode call is exact. It hands pictures out in output order after a
+//   pipeline delay of a few access units, and does not report dropped ones: an access unit still
+//   waiting when a later one of a newer POC sequence or a higher POC comes out, or when the end
+//   of stream comes out at h264vt_finish(), gets an error picture. Output is requested as
+//   COLOR_FormatYUV420Flexible and read through the layout the codec describes (MediaImage2).
 // - Every access unit carries a tag (pts, dts, attached data, the SPS in force and the NAL-unit
 //   flags of that access unit); the decoded picture gets the tag of the access unit it came
 //   from, so reordering never mixes them up.
-// - HEVC streams of more than 8 bits are decoded to 10-bit NV12 and rounded to 8 bits on copy.
+// - HEVC streams of more than 8 bits are decoded to 10-bit NV12 and rounded to 8 bits on copy
+//   (MediaCodec: the codec's flexible output, 8-bit on Qualcomm, else rounded the same way).
 // - Pictures are copied out as linear NV12: pitch = align(width, 64), height = align(height, 16),
 //   chroma plane right after the luma plane. Rows past the picture repeat the last row.
 //
@@ -109,7 +118,9 @@ typedef struct H264AuFlags {
 } H264AuFlags;
 
 typedef struct H264VtFrame {
-    void *pixbuf; // CVPixelBufferRef (NV12 8- or 10-bit, video range); NULL for an error picture
+    // CVPixelBufferRef (NV12 8- or 10-bit, video range) on macOS, a malloc'd buffer already in the
+    // output layout of h264vt_copy_nv12 on Android; NULL for an error picture.
+    void *pixbuf;
     bool error;   // the access unit could not be decoded; width/height come from its SPS (0 if none)
     uint32_t width;
     uint32_t height;
@@ -135,15 +146,15 @@ void h264vt_destroy(H264VtDecoder *d);
 // Decodes one Annex-B access unit. Returns 0 or a negative H264VT_ERR_*; *ready (may be NULL)
 // receives the number of pictures that became available during the call. Every access unit
 // with a coded slice yields exactly one picture, in POC order: a decoded one, or an error
-// picture (H264VtFrame.error) when it cannot be decoded (VideoToolbox error, no or rejected
+// picture (H264VtFrame.error) when it cannot be decoded (decoder error or drop, no or rejected
 // parameter sets). An access unit without a slice (parameter sets, SEI) yields none.
 #define H264VT_ERR_NOMEM (-1)
 #define H264VT_ERR_SESSION (-2) // format description / session creation failed
-#define H264VT_ERR_DECODE (-3)  // VTDecompressionSessionDecodeFrame refused the sample
+#define H264VT_ERR_DECODE (-3)  // the decoder refused the sample (or had no input buffer for it)
 int h264vt_decode(H264VtDecoder *d, const uint8_t *au, size_t size, int64_t pts, int64_t dts, uint64_t attached,
                   int *ready);
 
-// Emits the pictures VideoToolbox still holds for reordering; returns how many became available.
+// Emits the pictures the decoder still holds; returns how many became available.
 int h264vt_finish(H264VtDecoder *d);
 // Emits held pictures and drops every queued picture; parameter sets and session are kept.
 void h264vt_reset(H264VtDecoder *d);
