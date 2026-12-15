@@ -112,9 +112,8 @@ the title allocates and maps (`sceKernelAllocateDirectMemory`, `sceKernelMapDire
 game's display buffer: the video core reads guest memory through its physical pages
 (`ps4_guest_backing`) and reads zeros where a guest address has none, so a frame written at an
 unallocated guest address shows black. All 13 checks pass on a Galaxy Z Fold7 (Snapdragon 8
-Elite, Android 17), unfolded, inner display 2184x1968. The checker rejects the frame with its
-halves swapped, and the frame check failed on the black frame of the unallocated address. The
-folded (outer display) run is not done.
+Elite, Android 17), unfolded (inner display, 2184x1968) and folded (outer display, 2520x1080). The checker rejects the frame with its
+halves swapped, and the frame check failed on the black frame of the unallocated address.
 
 Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
 the save data dialog; the emitter writes its trampoline assembly for Mach-O (`%S%` symbol prefix,
