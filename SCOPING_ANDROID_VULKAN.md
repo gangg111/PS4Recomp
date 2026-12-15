@@ -98,7 +98,61 @@ Result (Fold7): 4 KB host page; host memory import unavailable, but fd export + 
 address works without a penalty; B goes ahead with guest RAM allocated by Vulkan. Triangle at
 120 fps. Details and the feature table: `tools/spike_a/RESULTS.md`.
 
-### 6. Risks that stay open
+### 6. Spike C plan (after red team, 2026-12-15)
+
+Goal: the first recompiled PS4 ELF running on the Fold, CPU only. Target binary: `hello_world.elf`
+(homebrew shipped upstream; x86-64 PIE, static musl + libc++, NEEDED only `libkernel.so`).
+
+Measured before planning:
+- Apple-only assembly in the emitter/lifter: `@PAGE`/`@PAGEOFF` (10), Mach-O section names (5),
+  `_` symbol prefix in templates (~30), `L` local labels (53), `.zerofill`, `section$start$`.
+  No use of x18 or `TPIDR_EL0`.
+- Runtime: 40 functions called from C are defined only in Objective-C (13 modules). Core/kernel use
+  Mach APIs: `mach_absolute_time`, `os_unfair_lock`, `mach_vm_remap`, `mach_vm_read_overwrite`,
+  `_NSGetExecutablePath`, GCD in `ps4_quit.c`. The build always compiles all 91 modules.
+- **Fold7 kernel: `CONFIG_ARM64_VA_BITS=39` (512 GB user VA).** The runtime reserves a 2 TB guest
+  window and places it above every guest address (HLE tells host pointers from guest addresses by
+  range), so it needs about 4 TB. `PS4_RECOMP_MEM` makes the window smaller, enough for homebrew;
+  real games (pools from 64 GB, direct mappings up to ~1 TB) need a compressed guest address map.
+  This is the largest new risk of the port.
+
+Measured after the first lift of `hello_world.elf` on Windows (4,968 functions, 172,093
+instructions, 44 imports, all bound, 0 unresolved, 23 assembly files in 0.4 s):
+- The runtime exports every HLE library as a guest module (`guest_modules_synth.s` has ~3,500
+  shims, for `sceKernelLoadStartModule`/`dlsym`), so selecting modules by the ELF's imports would
+  change dynamic-loading semantics. The whole runtime has to build for Android.
+- NDK `-fsyntax-only` over all 159 runtime C files: **121 compile unchanged, 38 fail.** First error
+  per failing file, grouped:
+
+| Cause | Files | Android replacement |
+|---|---|---|
+| Mach time/VM/lock, GCD, `pthread/qos.h`, `*_np` pthread calls | 12 | `clock_gettime`, `memfd` + `mmap`, futex/pthread, a signal thread, `setpriority` |
+| BSD sockets (`sin_len`, `SO_NOSIGPIPE`, `IP_DONTFRAG`, kqueue `sys/event.h`, `net/if_dl.h`) | 7 | Linux socket options, epoll, netlink/`getifaddrs` |
+| CommonCrypto, `uuid/uuid.h` | 3 | a portable crypto library (decision needed), `/proc/sys/kernel/random/uuid` |
+| AudioToolbox, CoreFoundation (JPEG), VideoToolbox (H.264) | 6 | AAudio, a JPEG codec, NDK `AMediaCodec` |
+| FreeType, libcurl (third-party) | 3 | build both for Android (download needed) |
+| Other (`st_mtimespec`, `removefile.h`, `preadv` on old API levels) | 7 | POSIX equivalents |
+
+Plus 25 Objective-C files behind a 40-function seam (screen, Metal renderer, dialogs, camera,
+IME, pad keyboard), which belong to the Android host and the Vulkan renderer.
+
+Order:
+1. CLI target `android-arm64`: NDK clang, `--target=aarch64-linux-android30`. The CLI itself now
+   builds and runs on Windows (`buildcancel_windows.go`).
+2. Emitter dialect as a typed target config inside the emitter (ELF: `:lo12:`, no `_` prefix,
+   `.L` labels, `.type/.size`, `__start_/__stop_` section bounds). Existing emitter tests keep the
+   Mach-O output unchanged. The macOS build itself cannot be tested on this machine.
+3. Linux implementations of the Mach APIs used on the hello_world path, in new files.
+   `MAP_FIXED_NOREPLACE`, host page size from `sysconf`.
+4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).
+5. Gate: both lines exact, the `sceKernelUsleep` gap measured (~2.0 s), the process alive in its
+   final loop; a two-thread litmus test for the TSO barriers; a negative control (a deliberately
+   wrong `sceKernelUsleep` duration must change the measured gap). Lifter exec tests that need an
+   ARM64 host run on the device.
+
+### 7. Risks that stay open
+
+- Guest address space vs 39-bit host VA (see section 6).
 
 - GPU<->CPU synchronization (flip, EOP, labels): a missing signal means a hung game, not a black screen.
 - Performance budget: CPU/GPU ms per frame, LPDDR vs GDDR5 bandwidth, throttling, AOT code bloat
