@@ -14,6 +14,9 @@
 // original files (dup2 closes the last write end of each pipe), the drain threads empty their
 // pipes, see EOF and finish. It only uses async-signal-safe calls, so crash handlers and a
 // SIGABRT handler call it first. PS4_SYNC_LOG=1 keeps direct writes.
+//
+// On Android an app's stdout and stderr are /dev/null: the drain thread writes the output to
+// logcat instead (tag "ps4recomp", one entry per line), and PS4_SYNC_LOG is not honoured.
 #include "ps4_log.h"
 
 #include <errno.h>
@@ -28,6 +31,11 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <string.h>
+#endif
 
 #define LOG_MAX_STREAMS 2
 #define LOG_CHUNK 65536
@@ -44,6 +52,43 @@ static LogStream g_stream[LOG_MAX_STREAMS];
 static int g_nstreams;
 static struct sigaction g_old_abort;
 
+#ifdef __ANDROID__
+// Lines to logcat. `line` holds the start of a line not ended yet; a line longer than it is
+// logged in pieces.
+typedef struct {
+  char line[4096];
+  size_t len;
+} LogcatSink;
+
+static void logcat_flush(LogcatSink *s) {
+  s->line[s->len] = '\0';
+  __android_log_write(ANDROID_LOG_INFO, "ps4recomp", s->line);
+  s->len = 0;
+}
+
+static void logcat_write(LogcatSink *s, const char *data, size_t n) {
+  while (n > 0) {
+    const char *nl = memchr(data, '\n', n);
+    const size_t take = nl ? (size_t)(nl - data) : n;
+    size_t room = sizeof(s->line) - 1 - s->len;
+    size_t c = take < room ? take : room;
+    memcpy(s->line + s->len, data, c);
+    s->len += c;
+    data += c;
+    n -= c;
+    if (c < take) { // the line is longer than the buffer
+      logcat_flush(s);
+      continue;
+    }
+    if (nl) {
+      logcat_flush(s);
+      data++;
+      n--;
+    }
+  }
+}
+#endif
+
 static void *log_drain_thread(void *arg) {
   LogStream *st = (LogStream *)arg;
   // Highest class: the thread is idle almost all the time, and a writer whose pipe fills up waits
@@ -52,10 +97,20 @@ static void *log_drain_thread(void *arg) {
   ps4_os_set_thread_name("ps4-log");
   char *buf = malloc(LOG_CHUNK);
   int sink_ok = buf != NULL;
+#ifdef __ANDROID__
+  LogcatSink *logcat = malloc(sizeof(LogcatSink));
+  if (logcat) logcat->len = 0;
+#endif
   for (;;) {
     ssize_t n = buf ? read(st->rd, buf, LOG_CHUNK) : 0;
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) break; // EOF: every write end is closed
+#ifdef __ANDROID__
+    if (logcat) {
+      logcat_write(logcat, buf, (size_t)n);
+      continue;
+    }
+#endif
     // A dead sink loses the output but must keep reading so writers never block.
     for (ssize_t off = 0; sink_ok && off < n;) {
       ssize_t w = write(st->orig[0], buf + off, (size_t)(n - off));
@@ -65,6 +120,10 @@ static void *log_drain_thread(void *arg) {
     }
   }
   free(buf);
+#ifdef __ANDROID__
+  if (logcat && logcat->len > 0) logcat_flush(logcat);
+  free(logcat);
+#endif
   // Whatever ended the loop (EOF, read error, no buffer): writers must never block on an unread
   // pipe, so point the standard descriptors back at the originals first.
   for (int j = 0; j < st->nfds; j++) dup2(st->orig[j], st->fd[j]);
@@ -151,8 +210,10 @@ static int redirect(const int *fds, int nfds) {
 }
 
 __attribute__((constructor)) static void ps4_log_init(void) {
+#ifndef __ANDROID__
   const char *sync = getenv("PS4_SYNC_LOG");
   if (sync && sync[0] == '1') return;
+#endif
   int r1 = redirectable(1), r2 = redirectable(2);
   if (r1 && r2 && same_file(1, 2)) {
     const int both[2] = {1, 2};

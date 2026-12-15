@@ -16,6 +16,10 @@ extern "C" {
 // until ps4_gpu_destroy.
 void ps4_vk_set_window(ANativeWindow* window);
 
+// The directory the video core keeps its files in (pipeline and shader caches, logs, screenshots),
+// created if missing. The host sets it, as the window, before the guest starts.
+void ps4_vk_set_user_dir(const char* dir);
+
 #ifdef __cplusplus
 }
 #endif

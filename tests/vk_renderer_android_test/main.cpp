@@ -39,7 +39,6 @@
 #include <sys/mman.h>
 #include <thread>
 
-#include "common/path_util.h"
 #include "gpu_backend.h"
 #include "ps4_gpu.h"
 
@@ -189,7 +188,7 @@ int main(int argc, char** argv) {
     ANativeWindow* native_window = nullptr;
     AImageReader_getWindow(reader, &native_window);
 
-    Common::FS::SetUserDir(argv[1]);
+    ps4_vk_set_user_dir(argv[1]);
     ps4_vk_set_window(native_window);
     check(ps4_gpu_screen_init(1920, 1080, "test") == 0, "screen created on the host's window");
     ps4_gpu_screen_set_guest_flip_rate(0);

@@ -4,9 +4,9 @@
 // a shared library (libps4title.so) that org.ps4recomp.host.GameActivity loads.
 //
 //   - Start: on the activity's first surface, nativeStart takes the window for the Vulkan GPU
-//     backend (ps4_vk_set_window), sets the game and data directories (PS4_APP_DIR,
-//     PS4RECOMP_DATA_DIR), sends stdout and stderr to logcat and runs the title's main() on a
-//     thread of its own. main() starts the guest and then calls ps4_host_run_main_loop, which parks
+//     backend (ps4_vk_set_window, its files in <data dir>/gpu), sets the game and data directories
+//     (PS4_APP_DIR, PS4RECOMP_DATA_DIR) and runs the title's main() on a thread of its own.
+//     stdout and stderr reach logcat through the runtime's log pipe (core/ps4_log.c). main() starts the guest and then calls ps4_host_run_main_loop, which parks
 //     that thread: the activity's UI thread is the event loop.
 //   - Settings (ps4_settings.h): the user's system languages come from the activity; the startup
 //     settings window is an AlertDialog the activity shows while the thread that asked waits.
@@ -20,7 +20,6 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,50 +46,6 @@ static jmethodID g_show_settings, g_show_notice;
 static char **g_locales;
 static int g_locale_count;
 static char g_data_dir[1024];
-
-// stdout and stderr: line by line to logcat.
-
-static void *log_thread(void *arg) {
-    const int fd = (int)(intptr_t)arg;
-    char buf[4096];
-    size_t len = 0;
-    for (;;) {
-        const ssize_t n = read(fd, buf + len, sizeof(buf) - 1 - len);
-        if (n <= 0) return NULL;
-        len += (size_t)n;
-        size_t start = 0;
-        for (size_t i = 0; i < len; i++) {
-            if (buf[i] != '\n') continue;
-            buf[i] = '\0';
-            __android_log_write(ANDROID_LOG_INFO, LOG_TAG, buf + start);
-            start = i + 1;
-        }
-        if (start == 0 && len == sizeof(buf) - 1) { // a line longer than the buffer: in pieces
-            buf[len] = '\0';
-            __android_log_write(ANDROID_LOG_INFO, LOG_TAG, buf);
-            len = 0;
-        } else if (start > 0) {
-            memmove(buf, buf + start, len - start);
-            len -= start;
-        }
-    }
-}
-
-static void redirect_output(void) {
-    int fds[2];
-    if (pipe(fds) != 0) {
-        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "pipe for stdout failed");
-        return;
-    }
-    signal(SIGPIPE, SIG_IGN);
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    setvbuf(stderr, NULL, _IONBF, 0);
-    dup2(fds[1], STDOUT_FILENO);
-    dup2(fds[1], STDERR_FILENO);
-    close(fds[1]);
-    pthread_t t;
-    if (pthread_create(&t, NULL, log_thread, (void *)(intptr_t)fds[0]) == 0) pthread_detach(t);
-}
 
 // The title's main().
 
@@ -119,7 +74,6 @@ static void JNICALL native_start(JNIEnv *env, jclass cls, jobject activity, jobj
     if (started) return;
     started = true;
 
-    redirect_output();
     g_activity = (*env)->NewGlobalRef(env, activity);
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface); // kept for the process
     ps4_vk_set_window(window);
@@ -129,6 +83,9 @@ static void JNICALL native_start(JNIEnv *env, jclass cls, jobject activity, jobj
     setenv("PS4_APP_DIR", app, 1);
     setenv("PS4RECOMP_DATA_DIR", data, 1);
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", data);
+    char gpu_dir[1100];
+    snprintf(gpu_dir, sizeof(gpu_dir), "%s/gpu", data);
+    ps4_vk_set_user_dir(gpu_dir);
     free(app);
     free(data);
 

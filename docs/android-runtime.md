@@ -29,6 +29,7 @@ A syntax check passes on every source; compiling them found what it does not:
 | `modules/libSceJpegEnc/ps4_jpegenc.c` | stb_image_write not `static`: it is the program's one implementation, and the Vulkan presenter writes screenshots with `stbi_write_png_to_func` |
 | `kernel/threading/ps4_threading.c` | the guest's destructor iteration count renamed `ORBIS_PTHREAD_DESTRUCTOR_ITERATIONS`: bionic's `limits.h` defines `PTHREAD_DESTRUCTOR_ITERATIONS` |
 | `modules/libkernel/ps4_kernel_sys.c` | a `uint64_t` printed through `%llx` cast to `unsigned long long` (it is `unsigned long` on Linux) |
+| `core/ps4_log.c` | an app's stdout and stderr are `/dev/null`: the drain thread of the log pipe writes the output to logcat (tag `ps4recomp`, one entry per line) instead of the original file, and `PS4_SYNC_LOG` is not honoured |
 
 The library builds without warnings.
 
@@ -84,9 +85,12 @@ library, `libps4title.so` (`ps4_add_android_title` in the CMake file), that the 
 apksigner; by default signed with the Android debug key, a test build).
 
 - Start: on the activity's first surface, `nativeStart` gives the window to the Vulkan backend
-  (`ps4_vk_set_window`), sets `PS4_APP_DIR` (`<external files dir>/game`) and
-  `PS4RECOMP_DATA_DIR` (the internal files dir), sends stdout and stderr to logcat (tag
-  `ps4recomp`) and runs the title's `main()` on its own thread. `ps4_host_run_main_loop` parks
+  (`ps4_vk_set_window`, and `ps4_vk_set_user_dir` with `<internal files dir>/gpu` for the video
+  core's files), sets `PS4_APP_DIR` (`<external files dir>/game`) and `PS4RECOMP_DATA_DIR` (the
+  internal files dir) and runs the title's `main()` on its own thread. stdout and stderr reach
+  logcat through the runtime's log pipe (`core/ps4_log.c`): the runtime redirects them when the
+  library loads, so the host must not redirect them again (a second redirection ends the first
+  pipe, whose drain thread then points fd 1 and 2 back at `/dev/null`). `ps4_host_run_main_loop` parks
   that thread: the activity's UI thread is the event loop.
 - Settings: the system languages come from the activity's locale list; the startup window is an
   `AlertDialog` (language, PS4 Pro mode, vibration, remember), with the texts the macOS window
@@ -102,8 +106,15 @@ apksigner; by default signed with the Android debug key, a test build).
 
 `tests/android_host_test` is a test title (`-DPS4_ANDROID_HOST_TEST=ON`) and `run.py` its device
 test: the settings window on the first launch and not on the second, the settings the runtime
-reports, a 1280x720 frame from guest memory on the screen (read back with screencap), keyboard
-keys as HID codes, and the quit when the activity is left.
+reports, a 1280x720 frame on the screen (read back with screencap from the display that is on),
+keyboard keys as HID codes, and the quit when the activity is left. The frame is in direct memory
+the title allocates and maps (`sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`), as a
+game's display buffer: the video core reads guest memory through its physical pages
+(`ps4_guest_backing`) and reads zeros where a guest address has none, so a frame written at an
+unallocated guest address shows black. All 13 checks pass on a Galaxy Z Fold7 (Snapdragon 8
+Elite, Android 17), unfolded, inner display 2184x1968. The checker rejects the frame with its
+halves swapped, and the frame check failed on the black frame of the unallocated address. The
+folded (outer display) run is not done.
 
 Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
 the save data dialog; the emitter writes its trampoline assembly for Mach-O (`%S%` symbol prefix,

@@ -77,6 +77,16 @@ def pid():
     return adb("shell", "pidof", PKG, check=False).strip()
 
 
+def screenshot():
+    """The display that is on (a foldable has two; screencap without -d warns into its output)."""
+    displays = adb("shell", "dumpsys", "display")
+    on = [m.group(1) for m in re.finditer(r'DisplayDeviceInfo\{[^\n]*?uniqueId="local:(\d+)"[^\n]*?, state ON,',
+                                          displays)]
+    if len(on) != 1:
+        sys.exit(f"expected one built-in display on, found {on}")
+    return Image.open(io.BytesIO(adb("exec-out", "screencap", "-d", on[0], "-p", binary=True))).convert("RGB")
+
+
 def frame_ok(img, swapped=False):
     """The frame's left half red and right half blue (swapped: the other way), letterboxed in black."""
     w, h = img.size
@@ -123,7 +133,7 @@ def main():
     # 2. The frame on the screen.
     check(wait_log(r"\[host-test\] presented") is not None, "frame presented")
     time.sleep(1.0)
-    img = Image.open(io.BytesIO(adb("exec-out", "screencap", "-p", binary=True))).convert("RGB")
+    img = screenshot()
     check(frame_ok(img), f"frame on the screen ({img.size[0]}x{img.size[1]})")
     check(not frame_ok(img, swapped=True), "the pixel checker rejects a frame with its halves swapped")
 

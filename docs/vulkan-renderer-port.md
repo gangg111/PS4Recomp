@@ -192,8 +192,9 @@ test are in "Linking"):
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings
   the video core reads with shadPS4's defaults.
 - **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler
-  (patch 6.37) and serve both trees. The runtime must call `Common::FS::SetUserDir` with the
-  app's data directory before the video core starts (pipeline cache, shader dumps).
+  (patch 6.37) and serve both trees. The host calls `ps4_vk_set_user_dir` (which calls
+  `Common::FS::SetUserDir`) with a directory under the app's data before the video core starts
+  (pipeline cache, shader dumps, logs); the backend aborts with a message when it was not called.
 - **SRT walker** (done, not run): the pipeline cache stores gcn-recompiler's SRT bytecode. The
   four image-variant members of gcn-recompiler's `Info` are not stored; the cache stays off.
 - **Fault context** (done): `common/signal_context.cpp` reads the PC and the ESR on Linux
@@ -250,7 +251,7 @@ libraries (every other symbol resolves inside them):
 | `stbi_write_png_to_func` | `modules/libSceJpegEnc/ps4_jpegenc.c` (stb) | presenter screenshots |
 
 The renderer gives the runtime the GPU backend interface (next section), `ps4_vk_set_window`
-for the Android host and `ps4_guest_fault_hook`.
+and `ps4_vk_set_user_dir` for the Android host and `ps4_guest_fault_hook`.
 
 Writing the test showed the end-of-pipe and end-of-shader fences going to `mem_base` twice (read
 in the code, before the first run; the test's fence check covers the end-of-pipe one): their

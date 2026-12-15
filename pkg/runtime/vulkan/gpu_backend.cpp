@@ -23,6 +23,7 @@
 // command processor waits at the next flip, as a GPU whose flip queue is full.
 
 #include "gpu_backend.h"
+#include "common/path_util.h"
 
 #include <algorithm>
 #include <array>
@@ -121,6 +122,7 @@ struct Backend {
 
 std::mutex g_mu; // creation and destruction of the backend
 ANativeWindow* g_window = nullptr;
+bool g_user_dir_set = false;
 std::unique_ptr<Backend> g;
 int g_irq_owner; // the GfxFlip registration's owner
 
@@ -205,6 +207,10 @@ Backend* Get() {
         std::fprintf(stderr, "[ps4-vk] no window: the host calls ps4_vk_set_window before the guest runs\n");
         std::abort();
     }
+    if (!g_user_dir_set) {
+        std::fprintf(stderr, "[ps4-vk] no user directory: the host calls ps4_vk_set_user_dir before the guest runs\n");
+        std::abort();
+    }
     ps4_vk_connect_gpu_interrupts();
     auto b = std::make_unique<Backend>();
     b->liverpool = std::make_unique<AmdGpu::Liverpool>();
@@ -274,6 +280,12 @@ bool KnownFormat(uint32_t pixel_format) {
 extern "C" void ps4_vk_set_window(ANativeWindow* window) {
     std::scoped_lock lk{g_mu};
     g_window = window;
+}
+
+extern "C" void ps4_vk_set_user_dir(const char* dir) {
+    std::scoped_lock lk{g_mu};
+    Common::FS::SetUserDir(dir);
+    g_user_dir_set = true;
 }
 
 extern "C" int32_t ps4_gpu_process_command_buffers(GuestContext* ctx, uint32_t count, const uint64_t* dcb_gpu_addrs,
