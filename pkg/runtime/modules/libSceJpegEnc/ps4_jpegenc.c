@@ -16,14 +16,11 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
 #else
-#define STB_IMAGE_WRITE_STATIC
+// The one stb_image_write implementation of the program: the Vulkan presenter (Android) writes its
+// screenshots with stbi_write_png_to_func from here, so the functions are not static.
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
-// The static stb build leaves the API functions this file does not call unused.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-function"
 #include <stb_image_write.h>
-#pragma clang diagnostic pop
 #endif
 #include <stdbool.h>
 #include <stdlib.h>

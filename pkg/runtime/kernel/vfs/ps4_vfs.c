@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,13 +39,13 @@ static char *discover_app_root(const char *hint, bool force_hint) {
   // 1. Environment variable override
   const char *env = getenv("PS4_APP_DIR");
   if (env && *env && access(env, F_OK) == 0) {
-    char resolved[1024];
+    char resolved[PATH_MAX];
     if (realpath(env, resolved) != NULL) {
       return strdup(resolved);
     }
     return strdup(env);
   } else if (hint && *hint && access(hint, F_OK) == 0 && force_hint == true) {
-    char resolved[1024];
+    char resolved[PATH_MAX];
     if (realpath(hint, resolved) != NULL) {
       return strdup(resolved);
     }
@@ -57,7 +58,7 @@ static char *discover_app_root(const char *hint, bool force_hint) {
   char exe_dir_buf[1024] = {0};
   char *exe_dir = NULL;
   if (ps4_os_executable_path(exec_path, sizeof(exec_path)) == 0) {
-    char canonical_exec[1024];
+    char canonical_exec[PATH_MAX];
     if (realpath(exec_path, canonical_exec) != NULL) {
       strncpy(exe_dir_buf, canonical_exec, sizeof(exe_dir_buf) - 1);
       exe_dir = dirname(exe_dir_buf);
@@ -66,7 +67,7 @@ static char *discover_app_root(const char *hint, bool force_hint) {
       // Check inside macOS .app bundle: <exe_dir>/../SharedSupport
       char test_path[1024];
       snprintf(test_path, sizeof(test_path), "%s/../SharedSupport", exe_dir);
-      char canonical_res[1024];
+      char canonical_res[PATH_MAX];
       if (realpath(test_path, canonical_res) != NULL &&
           access(canonical_res, F_OK) == 0) {
         return strdup(canonical_res);
@@ -95,7 +96,7 @@ static char *discover_app_root(const char *hint, bool force_hint) {
     int has_media = (access(check_path, F_OK) == 0);
 
     if (has_sce_sys || has_sfo || has_eboot || has_media) {
-      char canonical_hint[1024];
+      char canonical_hint[PATH_MAX];
       if (realpath(hint, canonical_hint) != NULL) {
         return strdup(canonical_hint);
       }
@@ -105,7 +106,7 @@ static char *discover_app_root(const char *hint, bool force_hint) {
 
   if (exe_dir) {
     char test_path[1024];
-    char canonical_res[1024];
+    char canonical_res[PATH_MAX];
 
     // Check if <exe_dir> is itself a self-contained game folder with markers
     snprintf(test_path, sizeof(test_path), "%s/param.sfo", exe_dir);
@@ -157,7 +158,7 @@ static char *discover_app_root(const char *hint, bool force_hint) {
 
   // 5. Fallback to hint if provided, otherwise "."
   if (hint && *hint && access(hint, F_OK) == 0) {
-    char canonical_hint[1024];
+    char canonical_hint[PATH_MAX];
     if (realpath(hint, canonical_hint) != NULL) {
       return strdup(canonical_hint);
     }

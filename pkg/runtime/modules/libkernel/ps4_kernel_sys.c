@@ -118,7 +118,7 @@ int32_t sceKernelSetPrtAperture(int32_t id,uint64_t address, size_t size) {
         return -1;
     }
 
-    fprintf(stdout, "sceKernelSetPrtAperture: id=%d, address=0x%llx, size=0x%zx", id, address, size);
+    fprintf(stdout, "sceKernelSetPrtAperture: id=%d, address=0x%llx, size=0x%zx", id, (unsigned long long)address, size);
     
     PrtApertures[id].address = address;
     PrtApertures[id].size = size;

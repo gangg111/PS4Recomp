@@ -540,10 +540,17 @@ static void *fiber_host_main(void *arg) {
 __attribute__((visibility("hidden"))) void ps4_fiber_ctx_switch(void **save_sp, void *load_sp);
 __attribute__((visibility("hidden"))) extern const char ps4_fiber_co_trampoline[];
 
+// A hidden global label in the object format of the target: Mach-O names C symbols with a
+// leading underscore, ELF (Android) does not and types the symbol as a function.
+#if defined(__APPLE__)
+#define FIBER_ASM_FUNC(name) ".private_extern _" #name "\n_" #name ":\n"
+#else
+#define FIBER_ASM_FUNC(name) ".globl " #name "\n.hidden " #name "\n.type " #name ", %function\n" #name ":\n"
+#endif
+
 __asm__(".text\n"
         ".p2align 4\n"
-        ".private_extern _ps4_fiber_ctx_switch\n"
-        "_ps4_fiber_ctx_switch:\n"
+        FIBER_ASM_FUNC(ps4_fiber_ctx_switch)
         "  sub sp, sp, #160\n"
         "  stp x19, x20, [sp, #0]\n"
         "  stp x21, x22, [sp, #16]\n"
@@ -571,8 +578,7 @@ __asm__(".text\n"
         "  add sp, sp, #160\n"
         "  ret\n"
         ".p2align 4\n"
-        ".private_extern _ps4_fiber_co_trampoline\n"
-        "_ps4_fiber_co_trampoline:\n"
+        FIBER_ASM_FUNC(ps4_fiber_co_trampoline)
         "  mov x0, x19\n"
         "  blr x20\n"
         "  brk #0xf1\n");

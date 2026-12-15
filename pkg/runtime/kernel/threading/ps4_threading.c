@@ -36,7 +36,7 @@
 #include "ps4_os.h"
 
 #define ORBIS_KERNEL_ERROR_ESRCH 0x80020003u
-#define PTHREAD_DESTRUCTOR_ITERATIONS 4 // shadPS4 PthreadDestructorIterations
+#define ORBIS_PTHREAD_DESTRUCTOR_ITERATIONS 4 // shadPS4 PthreadDestructorIterations
 
 // shadPS4 ORBIS(): a nonzero POSIX result becomes 0x80020000 + errno.
 static inline uint64_t orbis_err(int e) { return e ? (uint64_t)(0x80020000u + (uint32_t)e) : 0; }
@@ -409,10 +409,10 @@ static void guest_call(GuestContext *ctx, uint64_t fn, uint64_t arg) {
 }
 
 // shadPS4 _thread_cleanupspecific: the destructors of the thread's non-NULL values, for up to
-// PTHREAD_DESTRUCTOR_ITERATIONS rounds while destructors set new ones. A value of a deleted
+// ORBIS_PTHREAD_DESTRUCTOR_ITERATIONS rounds while destructors set new ones. A value of a deleted
 // key (or one set under an older generation of it) is dropped without its destructor.
 static void cleanup_specific(GuestContext *ctx) {
-  for (int i = 0; i < PTHREAD_DESTRUCTOR_ITERATIONS; i++) {
+  for (int i = 0; i < ORBIS_PTHREAD_DESTRUCTOR_ITERATIONS; i++) {
     bool any = false;
     for (uint32_t key = 0; key < RECOMP_PTHREAD_KEYS_MAX; key++) {
       const uint64_t data = ctx->tls_keys[key];

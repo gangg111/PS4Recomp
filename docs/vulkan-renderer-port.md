@@ -294,9 +294,8 @@ red at x 165 and 400, blue at x 1200 and 1435), and after `ps4_gpu_destroy` `on_
 (no interrupts requested, the waited-for label set in advance, a green buffer) fails exactly the
 6 checks it targets (both interrupts, the flip's wait, three colour checks).
 
-Not done: the runtime itself is not linked for Android (its libSceGnmDriver and libSceVideoOut
-reach the backend only through `ps4_gpu.h`, compiled for Android with `-Wall` without
-diagnostics, but not yet run there). The display's refresh rate is not queried: the pacer takes
+Not done: the runtime builds for Android with this backend but does not link yet, and has not
+run there (`docs/android-runtime.md`). The display's refresh rate is not queried: the pacer takes
 60 Hz (`ps4_display_info.hz = 0`), so on a 120 Hz panel a 60 Hz guest flips by the
 `min_duration` wait, not by the display. The renamed Metal side is not compiled here (no macOS
 toolchain on this machine).
