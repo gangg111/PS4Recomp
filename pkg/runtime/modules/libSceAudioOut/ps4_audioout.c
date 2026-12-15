@@ -2,9 +2,10 @@
 //
 // Guest ports (sceAudioOutOpen) are converted to float stereo, scaled by the
 // per-channel port volume (sceAudioOutSetVolume) and queued into a per-port
-// ring buffer. A single host output (AudioToolbox default-output AudioUnit,
-// float32 stereo @ 48 kHz; CoreAudio converts to the device format/rate) pulls
-// from every ring buffer and mixes them in its render callback.
+// ring buffer. A single host output (AudioToolbox default-output AudioUnit on
+// macOS, an AAudio output stream on Android; float32 stereo @ 48 kHz, the host
+// converts to the device format/rate) pulls from every ring buffer and mixes
+// them in its render (data) callback.
 // sceAudioOutOutput/sceAudioOutOutputs block until the ring has room for the
 // next grain, so the guest's audio thread is paced by the real device clock
 // (like the PS4, where an output call blocks until the previous grain played).
@@ -65,6 +66,8 @@
 #ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>
 #include <mach/mach_time.h>
+#elif defined(__ANDROID__)
+#include <aaudio/AAudio.h>
 #endif
 
 #define MAX_AUDIO_PORTS 25
@@ -186,6 +189,8 @@ static uint64_t g_last_stat_us = 0;
 #define PERF_WINDOW_US 5000000ULL
 static uint64_t g_periods = 0;
 static uint64_t g_starved_periods = 0; // a port that had output found its ring short
+// Underruns the host device itself counted (AAudio's XRun count, summed over its streams).
+static uint64_t g_dev_xruns = 0;
 static uint64_t g_perf_start_us = 0;
 static uint64_t g_perf_periods = 0;
 static uint64_t g_perf_starved = 0;
@@ -220,6 +225,12 @@ static pthread_cond_t g_dump_wake = PTHREAD_COND_INITIALIZER;     // frames were
 
 #ifdef __APPLE__
 static AudioComponentInstance g_unit = NULL;
+#elif defined(__ANDROID__)
+// The AAudio stream. Opened under g_audio_lock at the first port open; after a disconnect (the
+// route changed: headphones, Bluetooth) a reopen thread replaces it under g_stream_lock.
+static AAudioStream *g_stream = NULL;
+static pthread_mutex_t g_stream_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_stream_opens = 0; // under g_stream_lock
 #endif
 
 #ifdef __APPLE__
@@ -639,9 +650,10 @@ static void audio_perf_maybe_log(AudioLogBuf *b) {
   double secs = (double)(now - g_perf_start_us) / 1e6;
   logbuf_add(b,
              "[AudioOut] perf: %.2f s, device %llu periods (%u..%u frames, max interval %.1f ms), "
-             "%llu starved\n",
+             "%llu starved, %llu device xruns in total\n",
              secs, (unsigned long long)g_perf_periods, g_perf_min_frames, g_perf_max_frames,
-             (double)g_perf_max_interval_us / 1000.0, (unsigned long long)g_perf_starved);
+             (double)g_perf_max_interval_us / 1000.0, (unsigned long long)g_perf_starved,
+             (unsigned long long)g_dev_xruns);
   for (int i = 1; i < MAX_AUDIO_PORTS; i++) {
     Ps4AudioPort *p = &g_ports[i];
     if (!p->in_use || p->perf_outputs == 0) {
@@ -768,6 +780,160 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
   pthread_cond_broadcast(&g_audio_cond);
   pthread_mutex_unlock(&g_audio_lock);
   return noErr;
+}
+#elif defined(__ANDROID__)
+static aaudio_data_callback_result_t audio_data_cb(AAudioStream *stream, void *user, void *data,
+                                                   int32_t num_frames) {
+  (void)user;
+  float *out = (float *)data;
+  uint32_t frames = num_frames > 0 ? (uint32_t)num_frames : 0;
+  pthread_mutex_lock(&g_audio_lock);
+  audio_mix(out, frames);
+  g_render_calls++;
+  g_render_frames += frames;
+  g_last_render_us = get_time_micros();
+  // AAudio gives no time for a buffer. It reaches the device after the frames written before it
+  // and not yet read (the stream's own buffer), so, like CoreAudio's host time, this excludes the
+  // device's latency: when a frame reaches the device, not when it is heard.
+  int64_t ahead = AAudioStream_getFramesWritten(stream) - AAudioStream_getFramesRead(stream);
+  if (ahead < 0) ahead = 0;
+  uint64_t t0 = g_last_render_us + (uint64_t)ahead * 1000000ULL / AUDIO_RATE;
+  g_dev_end_us = t0 + (uint64_t)frames * 1000000ULL / AUDIO_RATE;
+  dump_write(out, frames, t0);
+  // The stream's count since it opened, added to those of the streams before it.
+  static AAudioStream *counted = NULL;
+  static int32_t counted_xruns = 0;
+  int32_t xruns = AAudioStream_getXRunCount(stream);
+  if (stream != counted) {
+    counted = stream;
+    counted_xruns = 0;
+  }
+  if (xruns > counted_xruns) {
+    g_dev_xruns += (uint64_t)(xruns - counted_xruns);
+    counted_xruns = xruns;
+  }
+  pthread_cond_broadcast(&g_audio_cond);
+  pthread_mutex_unlock(&g_audio_lock);
+  return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void audio_error_cb(AAudioStream *stream, void *user, aaudio_result_t error);
+
+// Opens and starts the AAudio stream (g_stream_lock held; g_stream is NULL). Lines go to `b`.
+// requestStart does not wait for the data callback, so the caller may hold g_audio_lock.
+static bool audio_aaudio_open(AudioLogBuf *b) {
+  AAudioStreamBuilder *bld = NULL;
+  aaudio_result_t r = AAudio_createStreamBuilder(&bld);
+  if (r != AAUDIO_OK) {
+    logbuf_add(b, "[AudioOut] AAudio_createStreamBuilder failed: %s\n",
+               AAudio_convertResultToText(r));
+    return false;
+  }
+  AAudioStreamBuilder_setDirection(bld, AAUDIO_DIRECTION_OUTPUT);
+  AAudioStreamBuilder_setSampleRate(bld, AUDIO_RATE);
+  AAudioStreamBuilder_setChannelCount(bld, 2);
+  AAudioStreamBuilder_setFormat(bld, AAUDIO_FORMAT_PCM_FLOAT);
+  AAudioStreamBuilder_setSharingMode(bld, AAUDIO_SHARING_MODE_SHARED);
+  AAudioStreamBuilder_setPerformanceMode(bld, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+  AAudioStreamBuilder_setUsage(bld, AAUDIO_USAGE_GAME);
+  AAudioStreamBuilder_setContentType(bld, AAUDIO_CONTENT_TYPE_MUSIC);
+  AAudioStreamBuilder_setDataCallback(bld, audio_data_cb, NULL);
+  AAudioStreamBuilder_setErrorCallback(bld, audio_error_cb, NULL);
+  AAudioStream *s = NULL;
+  r = AAudioStreamBuilder_openStream(bld, &s);
+  AAudioStreamBuilder_delete(bld);
+  if (r != AAUDIO_OK) {
+    logbuf_add(b, "[AudioOut] AAudio openStream failed: %s\n", AAudio_convertResultToText(r));
+    return false;
+  }
+  // The data callback mixes float stereo at 48 kHz: a stream that came out otherwise is refused.
+  int32_t rate = AAudioStream_getSampleRate(s);
+  int32_t ch = AAudioStream_getChannelCount(s);
+  aaudio_format_t fmt = AAudioStream_getFormat(s);
+  if (rate != AUDIO_RATE || ch != 2 || fmt != AAUDIO_FORMAT_PCM_FLOAT) {
+    logbuf_add(b, "[AudioOut] AAudio stream is %d Hz, %d ch, format %d (need 48000, 2, float)\n",
+               rate, ch, (int)fmt);
+    AAudioStream_close(s);
+    return false;
+  }
+  // Two bursts: the low-latency double buffer. The stream reports what it granted.
+  int32_t burst = AAudioStream_getFramesPerBurst(s);
+  int32_t buffer = burst > 0 ? AAudioStream_setBufferSizeInFrames(s, 2 * burst) : -1;
+  r = AAudioStream_requestStart(s);
+  if (r != AAUDIO_OK) {
+    logbuf_add(b, "[AudioOut] AAudio requestStart failed: %s\n", AAudio_convertResultToText(r));
+    AAudioStream_close(s);
+    return false;
+  }
+  g_stream = s;
+  g_stream_opens++;
+  logbuf_add(b,
+             "[AudioOut] host output started (AAudio stream %u, float32 stereo 48 kHz, %s, %s, "
+             "%d-frame burst, %d-frame buffer of %d)\n",
+             g_stream_opens,
+             AAudioStream_getPerformanceMode(s) == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+                 ? "low latency"
+                 : "not low latency",
+             AAudioStream_getSharingMode(s) == AAUDIO_SHARING_MODE_EXCLUSIVE ? "exclusive"
+                                                                              : "shared",
+             burst, buffer, AAudioStream_getBufferCapacityInFrames(s));
+  return true;
+}
+
+// Lock order: the first open takes g_stream_lock under g_audio_lock, and the reopen thread takes
+// g_audio_lock under g_stream_lock. They never overlap: a reopen needs a stream, which exists only
+// once the first open has returned (audio_host_start acts once).
+static void audio_set_host_running(bool running) {
+  pthread_mutex_lock(&g_audio_lock);
+  g_host_running = running;
+  g_last_render_us = get_time_micros();
+  pthread_cond_broadcast(&g_audio_cond);
+  pthread_mutex_unlock(&g_audio_lock);
+}
+
+// After a disconnect: closes the dead stream and opens a new one on the current route. Meanwhile
+// the host output counts as stopped, so output calls are paced by wall time (their grains are
+// not queued) instead of by a device that no longer calls back.
+static void *audio_reopen_main(void *arg) {
+  AAudioStream *dead = (AAudioStream *)arg;
+  AudioLogBuf log;
+  log.len = 0;
+  log.truncated = false;
+  bool reopened = false;
+  pthread_mutex_lock(&g_stream_lock);
+  bool current = g_stream == dead;
+  if (current) {
+    audio_set_host_running(false);
+    AAudioStream_close(dead);
+    g_stream = NULL;
+    logbuf_add(&log, "[AudioOut] AAudio stream disconnected; reopening\n");
+    reopened = audio_aaudio_open(&log);
+    if (!reopened) {
+      logbuf_add(&log, "[AudioOut] AAudio reopen failed; output calls stay paced by wall time\n");
+    }
+  }
+  pthread_mutex_unlock(&g_stream_lock);
+  if (reopened) {
+    audio_set_host_running(true);
+  }
+  logbuf_flush(&log);
+  return NULL;
+}
+
+// AAudio's error callback runs on its own thread, which must not close the stream: the reopen
+// goes to a new thread.
+static void audio_error_cb(AAudioStream *stream, void *user, aaudio_result_t error) {
+  (void)user;
+  if (error != AAUDIO_ERROR_DISCONNECTED) {
+    fprintf(stderr, "[AudioOut] AAudio stream error: %s\n", AAudio_convertResultToText(error));
+    return;
+  }
+  pthread_t t;
+  if (pthread_create(&t, NULL, audio_reopen_main, stream) == 0) {
+    pthread_detach(t);
+  } else {
+    fprintf(stderr, "[AudioOut] AAudio stream disconnected; reopen thread creation failed\n");
+  }
 }
 #endif
 
@@ -924,6 +1090,14 @@ static void audio_host_start(AudioLogBuf *b) {
   logbuf_add(b, "[AudioOut] host output started (default device, float32 stereo 48 kHz, %u-frame "
                 "device period)\n",
              (unsigned)period);
+#elif defined(__ANDROID__)
+  pthread_mutex_lock(&g_stream_lock);
+  bool opened = audio_aaudio_open(b);
+  pthread_mutex_unlock(&g_stream_lock);
+  if (opened) {
+    g_host_running = true;
+    g_last_render_us = get_time_micros();
+  }
 #endif
 }
 
@@ -1442,6 +1616,7 @@ void ps4_audioout_device_stats(Ps4AudioDeviceStats *out) {
   out->running = g_host_running;
   out->periods = g_periods;
   out->starved_periods = g_starved_periods;
+  out->device_xruns = g_dev_xruns;
   pthread_mutex_unlock(&g_audio_lock);
 }
 

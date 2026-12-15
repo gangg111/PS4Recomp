@@ -179,8 +179,7 @@ Order:
    upstream `#else` branch was) fails 7 checks. Not yet run on the device: direct memory
    aliasing, the quit pipe, netctl (Android 11+ hides the hardware address from apps). The
    macOS branches cannot be compiled on this machine. Still to port: the stall watchdog
-   (macOS only, diagnostics), `ps4_gnm_membudget.c` (`mach_vm_region`), `ps4_audioout.c`
-   timebase branches. Then `MAP_FIXED_NOREPLACE` for the guest reservation.
+   (macOS only, diagnostics), `ps4_gnm_membudget.c` (`mach_vm_region`). Then `MAP_FIXED_NOREPLACE` for the guest reservation.
 
    Libraries: `scripts/build-android-deps.sh` builds FreeType 2.15.0, mbedTLS 3.6.8, curl
    8.24.0 (on mbedTLS, HTTP and HTTPS only), FFmpeg 9.1 and the stb image headers as static
@@ -208,8 +207,21 @@ Order:
    after reset, a damaged access unit; with `--negative` it fails. A bare executable must start
    the binder thread pool itself (an app process has it).
 
-   Open: `ps4_audioout.c` (game audio output) has no host output off Apple yet;
-   `tests/font_test` loads a macOS system font and was not run.
+   Audio: game audio output (`ps4_audioout.c`) mixes into an AAudio stream (link `-laaudio`):
+   float stereo 48 kHz, shared, low latency, buffer set to two bursts, mixed in the data callback
+   exactly as in the CoreAudio render callback; a disconnect (route change) closes the stream and
+   opens a new one on another thread, with output calls paced by wall time meanwhile. AAudio's
+   own underrun count is in the device stats and the perf line. On the Fold7 the stream comes up
+   low latency with a 96-frame burst and a 192-frame buffer. `tests/audioout_android_test`
+   passes three runs in a row: 4 s of grains take the time the device clock predicts (within
+   0.1 %), no late grain, no starved period, no AAudio underrun, and the dump of what the data
+   callback handed to AAudio equals the signal bit for bit; compared one frame late, it fails.
+   The headless `tests/audioout_test` fails its stalled-producer check (at least 5 starved
+   periods during a 100 ms stall) in about a third of the runs on the Fold7, with or without the
+   AAudio code (4 and 5 of 12 runs): the headless clock's catch-up there, not the output. Not yet exercised: the reopen after a disconnect
+   (it needs a route change during a run, such as plugging in headphones).
+
+   Open: `tests/font_test` loads a macOS system font and was not run.
 4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).
 5. Gate: both lines exact, the `sceKernelUsleep` gap measured (~2.0 s), the process alive in its
    final loop; a two-thread litmus test for the TSO barriers; a negative control (a deliberately

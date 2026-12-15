@@ -95,9 +95,10 @@ typedef struct {
 
 // Device periods since the output started (also in the "[AudioOut] perf" line every 5 s).
 typedef struct {
-  bool running;             // a device (CoreAudio, or PS4_AUDIO_NULL's clock) consumes the rings
+  bool running;             // a device (CoreAudio, AAudio, PS4_AUDIO_NULL's clock) consumes rings
   uint64_t periods;         // device periods mixed
   uint64_t starved_periods; // periods in which a port that had output found its ring short
+  uint64_t device_xruns;    // underruns the host device counted itself (AAudio; 0 elsewhere)
 } Ps4AudioDeviceStats;
 void ps4_audioout_device_stats(Ps4AudioDeviceStats *out);
 
