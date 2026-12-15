@@ -102,3 +102,21 @@ carries a `ps4recomp:` comment that names the entry here.
   `GetUsableRegions` is the whole guest range. `SystemReservedVirtualBase` and
   `SystemReservedVirtualSize` (used by `gnmdriver.cpp`) are not provided: the runtime has no
   such region. `page_manager.cpp` is unchanged.
+
+#### Debug state
+
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/debug_state.h`, in place of shadPS4's
+  `core/debug_state.h`, which is not vendored.
+- **Why**: shadPS4's `DebugStateImpl` holds the GPU debugger of its devtools (frame, queue and
+  register dumps, shader collection, pausing guest threads by signal and shifting the guest clock),
+  which needs its kernel, its message dialog and its ImGui overlay. The port builds none of them.
+- **Change**: the shim keeps shadPS4's frame statistics unchanged (draw and dispatch counts and
+  their averages, frames shown, game and output resolution, whether FSR runs), which the video
+  core updates and an overlay or log can read. The debugger's call sites are removed:
+  - `video_core/amdgpu/liverpool.cpp`: the 13 `DumpingCurrentReg` / `PushRegsDump` /
+    `PushRegsDumpCompute` blocks after draws and dispatches, and the include;
+  - `video_core/renderer_vulkan/vk_pipeline_cache.cpp`: the `CollectShader` call (guarded by
+    `IsShaderCollect`, which is constant false here), and the include;
+  - `video_core/buffer_cache/buffer_cache.cpp`: the unused include.
+  `core/libraries/gnmdriver` and `core/libraries/videoout`, which also call the debugger, are
+  shadPS4's HLE of libraries the runtime implements itself and are left as they are.

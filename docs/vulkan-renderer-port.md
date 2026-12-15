@@ -167,12 +167,13 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 #### Census of the vendored tree
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
-26 of 54 sources at first; 17 of 49 now. The groups, each a piece of work:
+26 of 54 sources at first; 13 of 49 now. The groups, each a piece of work:
 
 - **Signals** (done): see "Fault handler ownership".
 - **Memory** (done): `core/memory.h`, see "Host view of guest memory".
-- **Emulator core the video core calls** (not vendored, the runtime provides it):
-  `core/debug_state.h`, `core/devtools/*`,
+- **Debug state** (done): `core/debug_state.h` keeps shadPS4's frame statistics; the GPU debugger
+  is not built and its call sites are removed (`docs/shadps4-video-custom-patches.md`).
+- **Emulator core the video core calls** (not vendored, the runtime provides it): `core/devtools/*`,
   `core/libraries/{libs,error_codes}.h`, `kernel/process.h`, `fiber/fiber.h`,
   `core/file_sys/ifile.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings
