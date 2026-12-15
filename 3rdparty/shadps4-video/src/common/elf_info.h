@@ -9,10 +9,10 @@
 #include <vector>
 
 #include <map>
-#include "assert.h"
-#include "bit_field.h"
-#include "singleton.h"
-#include "types.h"
+#include "common/assert.h"
+#include "common/bit_field.h"
+#include "common/singleton.h"
+#include "common/types.h"
 
 namespace Core {
 class Emulator;

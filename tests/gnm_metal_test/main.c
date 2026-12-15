@@ -28,9 +28,9 @@ int main(void) {
 
     // 2. Hardware clock frequency query
     printf("[gnm-test] Testing GPU clock frequency query...\n");
-    uint32_t clock_mhz = sceGnmGetGpuCoreClockFrequency();
-    assert(clock_mhz == 800);
-    printf("           GPU Core Clock: %u MHz (OK)\n", clock_mhz);
+    uint32_t clock_hz = sceGnmGetGpuCoreClockFrequency();
+    assert(clock_hz == (sceKernelIsNeoMode() ? 911000000u : 800000000u));
+    printf("           GPU Core Clock: %u Hz (OK)\n", clock_hz);
 
     // 3. Hardware state initialization packets
     printf("[gnm-test] Testing PM4 hardware state init packets...\n");

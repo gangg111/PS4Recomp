@@ -9,7 +9,6 @@
 #include "common/thread.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/process.h"
-#include "core/libraries/videoout/driver.h"
 #include "core/memory.h"
 #include "core/platform.h"
 #include "video_core/amdgpu/liverpool.h"

@@ -199,7 +199,8 @@ int32_t sceGnmGetOffChipTessellationBufferSize(void) {
 }
 
 uint32_t sceGnmGetGpuCoreClockFrequency(void) {
-    return 800u; // Liverpool GPU base clock: 800 MHz
+    // In Hz, as shadPS4's: 800 MHz, 911 MHz on PS4 Pro (Neo mode).
+    return sceKernelIsNeoMode() ? 911000000u : 800000000u;
 }
 
 int32_t sceGnmAreSubmitsAllowed(void) {

@@ -120,3 +120,28 @@ carries a `ps4recomp:` comment that names the entry here.
   - `video_core/buffer_cache/buffer_cache.cpp`: the unused include.
   `core/libraries/gnmdriver` and `core/libraries/videoout`, which also call the debugger, are
   shadPS4's HLE of libraries the runtime implements itself and are left as they are.
+
+#### Library functions the video core calls
+
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/libraries/kernel/{process,time}.h`
+  and `pkg/runtime/vulkan/shim/core/libraries/gnmdriver/gnmdriver.h`, in place of shadPS4's
+  headers of the same paths.
+- **Why**: the video core calls four functions of shadPS4's HLE libraries
+  (`sceKernelIsNeoMode`, `sceKernelGetTscFrequency`, `sceKernelReadTsc`,
+  `sceGnmGetGpuCoreClockFrequency`). The runtime implements those libraries itself
+  (`pkg/runtime/modules/libkernel`, `pkg/runtime/modules/libSceGnmDriver`), so the headers give
+  the runtime's functions under shadPS4's names. The shim directory comes first in the include
+  path, so the vendored `core/libraries/gnmdriver/gnmdriver.h` is no longer reachable:
+  `gnmdriver.cpp`, shadPS4's GNM HLE, is not part of the port's build.
+- **Runtime fix found on the way**: the runtime's `sceGnmGetGpuCoreClockFrequency` returned 800,
+  a frequency in MHz; shadPS4 (800000000, 911000000 in Neo mode), fpPS4 (800000000) and AnyPS5
+  (911000000) return Hz, and the video core divides TSC ticks by it. It now returns Hz;
+  `tests/gnm_metal_test` expects Hz (not run: it needs macOS).
+
+#### Include paths
+
+- `common/elf_info.h`: `"assert.h"`, `"bit_field.h"`, `"singleton.h"` and `"types.h"` become
+  `"common/..."`. They were relative to `common/`, and `bit_field.h` and `types.h` live only in
+  gcn-recompiler's `common/` (see "Files shared with gcn-recompiler").
+- `video_core/amdgpu/liverpool.cpp`: the unused include of `core/libraries/videoout/driver.h` is
+  removed.
