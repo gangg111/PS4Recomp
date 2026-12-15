@@ -27,3 +27,20 @@ carries a `ps4recomp:` comment that names the entry here.
   the `ANativeWindow` and reports its size; the presenter, swapchain and instance keep their
   sources. The video core is compiled with `ANDROID` defined, as the NDK's CMake toolchain does,
   which selects `VK_USE_PLATFORM_ANDROID_KHR` at the top of `vk_platform.cpp`.
+
+#### Settings, logging and asserts from the host
+
+- **Removed**: `src/common/assert.cpp`, `src/common/logging/log.cpp`,
+  `src/common/logging/log_file_sink.h`.
+- **New, outside this tree**: `pkg/runtime/vulkan/shim/core/emulator_settings.h`.
+- **Why**: shadPS4's settings are the whole emulator's TOML/JSON configuration, its logging is
+  spdlog with file sinks configured by those settings, and its assert handler shuts the emulator
+  down. gcn-recompiler already defines `Common::Log::VLog`, `assert_fail_impl` and
+  `unreachable_impl` (`compat/shim.cpp`); a second definition would not link.
+- **Change**: the video core's log lines go through gcn-recompiler's sink (stderr, or the
+  callback of `gcn_set_log_callback`), and its asserts throw `GcnShim::CompileError` like the
+  recompiler's: one that nothing catches ends the process, as shadPS4's assert does. The
+  settings header gives the 27 settings the video core reads, with shadPS4's defaults and
+  setters for the host. Shader dumps follow `gcn_set_dump_dir`. RenderDoc is always off
+  (`renderdoc.cpp` is not built). Tested by `tests/vk_settings_android_test`.
+

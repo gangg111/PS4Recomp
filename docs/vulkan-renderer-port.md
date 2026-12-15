@@ -114,9 +114,8 @@ class over `ANativeWindow`, with an Android window system type creating the surf
   `core/memory.h`, `core/signals.h`, `core/debug_state.h`, `core/devtools/*`,
   `core/libraries/{libs,error_codes}.h`, `kernel/process.h`, `fiber/fiber.h`,
   `core/file_sys/ifile.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
-- **Settings**: the video core reads 27 settings; gcn-recompiler's `core/emulator_settings.h`
-  has the three the shader recompiler reads. Only recompiler `.cpp` files use settings, no
-  header the video core includes does, so the video core can get its own settings header.
+- **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings
+  the video core reads with shadPS4's defaults.
 - **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler
   (patch 6.37) and serve both trees. The runtime must call `Common::FS::SetUserDir` with the
   app's data directory before the video core starts (pipeline cache, shader dumps).
@@ -126,7 +125,8 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 - **Fault context**: `common/signal_context.cpp` reads the faulting PC and the write flag only
   for x86-64 and Apple ARM64. Linux ARM64 keeps the ESR in an `esr_context` record in
   `uc_mcontext.__reserved` (write: WnR, bit 6).
-- **Logging**: `common/logging/log.cpp` needs spdlog (`spdlog/sinks/async_sink.h`).
+- **Logging and asserts** (done): gcn-recompiler's `VLog` and assert handlers serve both trees;
+  the video core's spdlog logging and its emulator-bound assert handler are not built.
 - `common/elf_info.h` includes `"bit_field.h"` relative to its directory, which now resolves
   only through gcn-recompiler's copy.
 
