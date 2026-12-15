@@ -166,3 +166,30 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Correction**: the previous revision of this document called `liverpool.cpp`'s include of
   `core/libraries/videoout/driver.h` unused and removed it; the command processor uses the port
   (`vo_port`), and the include is back, now resolving to the shim.
+
+#### Presentation without ImGui
+
+- **Files**: `src/video_core/renderer_vulkan/vk_presenter.{h,cpp}`, `vk_swapchain.cpp`,
+  `vk_instance.cpp`, `vk_scheduler.cpp`.
+- **Why**: shadPS4 puts the game frame on screen through Dear ImGui: the frame is an ImGui
+  texture in a docked window, and `ImGui::Core::Render` draws it into the swapchain image. Its
+  ImGui core needs SDL3 for input and the window, and fonts. The port has no SDL, and the
+  overlays it serves (developer tools, notifications, friends and invitations, the splash
+  screen) are emulator features. `rcostanza/dead-nation-ps4-recomp` makes the same change.
+- **Change**: `Present` clears the swapchain image to black and blits the frame into it,
+  letterboxed (`MakeImageBlitFit`, linear filter), then returns the frame image to
+  `eShaderReadOnlyOptimal`, the layout `PrepareLastFrame` expects of a reused frame. The
+  screenshot with overlays reads the swapchain image from `eTransferDstOptimal`. Removed: the
+  ImGui layers registered by the presenter, the per-frame ImGui texture, the splash screen, the
+  screenshot notification (the saved path is still logged), `ImGui::Core::Initialize`,
+  `OnSurfaceFormatChange`, `Shutdown` and `TextureManager::Submit`. `SetExpectedGameSize` gets
+  the swapchain extent instead of the ImGui window's content area.
+- **Not verified**: compiled only; the renderer is not yet linked or run.
+
+#### Developer tools and emulator threads
+
+- `video_core/renderer_vulkan/vk_staging_buffer_pool.{h,cpp}`: `PublishStats`, which fed the
+  developer tools' GPU memory viewer, is removed with its call.
+- `common/thread.{h,cpp}`: `GetCurrentThreadName` (used by shadPS4's logger, which the port does
+  not build) and the thread-name copies into shadPS4's emulated guest thread
+  (`Libraries::Kernel::g_curthread`) are removed; the runtime owns guest threads.

@@ -7,15 +7,7 @@
 #include "common/path_util.h"
 #include "common/singleton.h"
 #include "core/debug_state.h"
-#include "core/devtools/layer.h"
 #include "core/emulator_settings.h"
-#include "core/libraries/system/systemservice.h"
-#include "imgui/friends_layer.h"
-#include "imgui/invitation_prompt_layer.h"
-#include "imgui/notifications_layer.h"
-#include "imgui/renderer/imgui_core.h"
-#include "imgui/renderer/imgui_impl_vulkan.h"
-#include "imgui/shadnet_notifications_layer.h"
 #include "sdl_window.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
@@ -42,7 +34,6 @@
 #include <sstream>
 #include <system_error>
 #include <vector>
-#include <imgui.h>
 #include <stb_image_write.h>
 #include <vk_mem_alloc.h>
 
@@ -428,15 +419,6 @@ static void SavePendingScreenshot(const ScreenshotReadback& readback) {
 
     LOG_INFO(Render_Vulkan, "Saved screenshot: {}", primary_path.string());
 
-    std::ifstream file(primary_path, std::ios::binary);
-    std::vector<u8> imgdata;
-    if (file) {
-        imgdata =
-            std::vector<u8>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    }
-    shadNotifications::QueueNotification("Saved screenshot:\n" + primary_path.string(), 3.0f,
-                                         shadNotifications::position::BottomRight, imgdata);
-
     for (size_t i = 1; i < readback.paths.size(); ++i) {
         const auto& path = readback.paths[i];
         std::error_code ec{};
@@ -451,14 +433,6 @@ static void SavePendingScreenshot(const ScreenshotReadback& readback) {
         }
 
         LOG_INFO(Render_Vulkan, "Saved screenshot: {}", path.string());
-        std::ifstream file(path, std::ios::binary);
-        std::vector<u8> imgdata;
-        if (file) {
-            imgdata = std::vector<u8>(std::istreambuf_iterator<char>(file),
-                                      std::istreambuf_iterator<char>());
-        }
-        shadNotifications::QueueNotification("Saved screenshot:\n" + path.string(), 3.0f,
-                                             shadNotifications::position::BottomRight, imgdata);
     }
 }
 
@@ -492,18 +466,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     fsr_pass.Create(device, instance.GetAllocator(), num_images);
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
 
-    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
-    ImGui::Friends::Register();
-    ImGui::ShadNetNotify::Register();
-    ImGui::InvitationPrompt::Register();
 }
 
 Presenter::~Presenter() {
-    ImGui::InvitationPrompt::Unregister();
-    ImGui::ShadNetNotify::Unregister();
-    ImGui::Friends::Unregister();
-    ImGui::Layer::RemoveLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
-
     draw_scheduler.Finish();
     present_scheduler.Finish();
     flip_scheduler.Finish();
@@ -525,9 +490,6 @@ bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const
 
 void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     const vk::Device device = instance.GetDevice();
-    if (frame->imgui_texture) {
-        ImGui::Vulkan::RemoveTexture(frame->imgui_texture);
-    }
     if (frame->image_view) {
         device.destroyImageView(frame->image_view);
     }
@@ -587,7 +549,6 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     frame->width = width;
     frame->height = height;
 
-    frame->imgui_texture = ImGui::Vulkan::AddTexture(view, vk::ImageLayout::eShaderReadOnlyOptimal);
     frame->is_hdr = swapchain.GetHDR();
 }
 
@@ -873,10 +834,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     ASSERT_MSG(reset_result == vk::Result::eSuccess,
                "Unexpected error resetting present done fence: {}", vk::to_string(reset_result));
 
-    ImGuiID dockId = ImGui::Core::NewFrame(is_reusing_frame);
-
     const vk::Image swapchain_image = swapchain.Image();
-    const vk::ImageView swapchain_image_view = swapchain.ImageView();
 
     auto& scheduler = present_scheduler;
     const auto cmdbuf = scheduler.CommandBuffer();
@@ -894,102 +852,73 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         TracyVkNamedZoneC(profiler_ctx, renderer_gpu_zone, cmdbuf, "Host frame",
                           MarkersPalette::GpuMarkerColor, profiler_ctx != nullptr);
 
+        // ps4recomp: no ImGui (docs/shadps4-video-custom-patches.md, "Presentation without
+        // ImGui"). The game frame is blitted, letterboxed, straight into the swapchain image.
         const vk::Extent2D extent = swapchain.GetExtent();
+        const vk::ImageSubresourceRange color_range{
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+        };
         const std::array pre_barriers{
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eNone,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
                 .oldLayout = vk::ImageLayout::eUndefined,
-                .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                .newLayout = vk::ImageLayout::eTransferDstOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = swapchain_image,
-                .subresourceRange{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .baseMipLevel = 0,
-                    .levelCount = 1,
-                    .baseArrayLayer = 0,
-                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
-                },
+                .subresourceRange = color_range,
             },
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
                 .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = frame->image,
-                .subresourceRange{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .baseMipLevel = 0,
-                    .levelCount = 1,
-                    .baseArrayLayer = 0,
-                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
-                },
+                .subresourceRange = color_range,
             },
         };
 
         bool swapchain_copied_for_screenshot = false;
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                               vk::PipelineStageFlagBits::eColorAttachmentOutput |
-                                   vk::PipelineStageFlagBits::eFragmentShader,
-                               {}, {}, {}, pre_barriers);
+                               vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, pre_barriers);
 
-        { // Draw the game
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f});
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
-            ImGui::SetNextWindowDockID(dockId, ImGuiCond_Once);
-            if (ImGui::Begin("Display##game_display", nullptr, ImGuiWindowFlags_NoNav)) {
-                auto game_texture = frame->imgui_texture;
-                auto game_width = frame->width;
-                auto game_height = frame->height;
+        const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
+        cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black,
+                               color_range);
+        const vk::MemoryBarrier clear_done{
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eTransfer, {}, clear_done, {}, {});
 
-                if (Libraries::SystemService::IsSplashVisible()) { // draw splash
-                    if (!splash_img.has_value()) {
-                        splash_img.emplace();
-                        const auto& splash_data = Common::ElfInfo::Instance().GetSplashData();
-                        if (!splash_data.empty()) {
-                            splash_img = ImGui::RefCountedTexture::DecodePngTexture(splash_data);
-                        }
-                    }
-                    if (auto& splash_image = this->splash_img.value()) {
-                        auto [im_id, width, height] = splash_image.GetTexture();
-                        game_texture = im_id;
-                        game_width = width;
-                        game_height = height;
-                    }
-                }
+        SetExpectedGameSize(static_cast<s32>(extent.width), static_cast<s32>(extent.height));
+        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
+                         vk::ImageLayout::eTransferDstOptimal,
+                         MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
+                         vk::Filter::eLinear);
 
-                ImVec2 contentArea = ImGui::GetContentRegionAvail();
-                SetExpectedGameSize((s32)contentArea.x, (s32)contentArea.y);
-
-                const auto imgRect =
-                    FitImage(game_width, game_height, (s32)contentArea.x, (s32)contentArea.y);
-                ImVec2 offset{
-                    static_cast<float>(imgRect.offset.x),
-                    static_cast<float>(imgRect.offset.y),
-                };
-                ImVec2 size{
-                    static_cast<float>(imgRect.extent.width),
-                    static_cast<float>(imgRect.extent.height),
-                };
-
-                ImGui::SetCursorPos(ImGui::GetCursorStartPos() + offset);
-                ImGui::Image(game_texture, size);
-
-                if (EmulatorSettings.IsNullGPU()) {
-                    Core::Devtools::Layer::DrawNullGpuNotice();
-                }
-            }
-            ImGui::End();
-            ImGui::PopStyleVar(3);
-            ImGui::PopStyleColor();
-        }
-        ImGui::Core::Render(cmdbuf, swapchain_image_view, swapchain.GetExtent());
+        // A reused frame (PrepareLastFrame) starts from eShaderReadOnlyOptimal.
+        const vk::ImageMemoryBarrier frame_done{
+            .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+            .dstAccessMask = vk::AccessFlagBits::eNone,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = frame->image,
+            .subresourceRange = color_range,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eBottomOfPipe, {}, {}, {}, frame_done);
 
         if (capture_with_overlays_count > 0) {
             auto& readback = pending_screenshot.emplace(
@@ -1001,9 +930,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 swapchain.GetHDR());
 
             const vk::ImageMemoryBarrier to_transfer{
-                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
                 .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
                 .newLayout = vk::ImageLayout::eTransferSrcOptimal,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1017,7 +946,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 },
             };
 
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
                                    vk::PipelineStageFlagBits::eTransfer,
                                    vk::DependencyFlagBits::eByRegion, {}, {}, to_transfer);
             CopyImageToReadback(cmdbuf, swapchain_image, vk::ImageLayout::eTransferSrcOptimal,
@@ -1027,10 +956,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
         const vk::AccessFlags post_src_access_mask =
             swapchain_copied_for_screenshot ? vk::AccessFlagBits::eTransferRead
-                                            : vk::AccessFlagBits::eColorAttachmentWrite;
+                                            : vk::AccessFlagBits::eTransferWrite;
         const vk::ImageLayout post_old_layout = swapchain_copied_for_screenshot
                                                     ? vk::ImageLayout::eTransferSrcOptimal
-                                                    : vk::ImageLayout::eColorAttachmentOptimal;
+                                                    : vk::ImageLayout::eTransferDstOptimal;
         const vk::ImageMemoryBarrier post_barrier{
             .srcAccessMask = post_src_access_mask,
             .dstAccessMask = vk::AccessFlagBits::eNone,

@@ -32,9 +32,9 @@ Pinned sources (the submodule commits of `32021e4`), with the SHA-256 of the Git
 fmt, magic_enum, sirit and SPIRV-Headers come from `3rdparty/gcn-recompiler/externals`.
 Which video core file needs which extra library: abseil (`texture_cache.h`), miniz
 (`cache_storage.cpp`, the pipeline cache), Boost.ICL and Boost.Pool (`buffer_cache/range_set.h`),
-Dear ImGui (presenter, swapchain, instance, scheduler, `videoout/driver.cpp`), tracy
-(`vk_instance.h`), stb_image_write (presenter screenshots). `renderdoc.cpp` is a debugging aid
-and stays out of the build.
+tracy (`vk_instance.h`), stb_image_write (presenter screenshots). `renderdoc.cpp` is a debugging
+aid and stays out of the build. Dear ImGui is no longer needed: the presenter does not use it
+(see "Census of the vendored tree"), and only the unbuilt `videoout/driver.cpp` includes it.
 
 #### Guest addresses are not host addresses
 
@@ -167,15 +167,18 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 #### Census of the vendored tree
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
-26 of 54 sources at first; 7 of 46 now (shadPS4's GNM and video out HLE are not counted: the
-runtime implements both libraries). The groups, each a piece of work:
+26 of 54 sources at first; 0 of 46 now (shadPS4's GNM and video out HLE are not counted: the
+runtime implements both libraries). This is a syntax check of each source, not a link: the
+renderer is not yet linked with the runtime or run. The groups, each a piece of work:
 
 - **Signals** (done): see "Fault handler ownership".
 - **Memory** (done): `core/memory.h`, see "Host view of guest memory".
 - **Debug state** (done): `core/debug_state.h` keeps shadPS4's frame statistics; the GPU debugger
   is not built and its call sites are removed (`docs/shadps4-video-custom-patches.md`).
-- **Emulator core the video core calls** (not vendored, the runtime provides it): `core/devtools/*`,
-  `fiber/fiber.h`, and the ImGui overlay (`imgui/renderer/*`, `imgui/imgui_texture.h`).
+- **Presentation without ImGui** (done, not run): the presenter blits the game frame,
+  letterboxed, into the swapchain image instead of drawing it as an ImGui window; shadPS4's
+  overlays (devtools, notifications, splash) and its emulator-kernel thread names are not built
+  (`docs/shadps4-video-custom-patches.md`).
 - **Settings** (done): `pkg/runtime/vulkan/shim/core/emulator_settings.h`, the 27 settings
   the video core reads with shadPS4's defaults.
 - **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler

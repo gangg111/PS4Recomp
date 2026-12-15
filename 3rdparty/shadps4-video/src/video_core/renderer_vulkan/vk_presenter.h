@@ -6,7 +6,6 @@
 #include <condition_variable>
 
 #include "core/libraries/videoout/buffer.h"
-#include "imgui/imgui_texture.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -36,8 +35,6 @@ struct Frame {
     u64 ready_tick;
     bool is_hdr{false};
     u8 id{};
-
-    ImTextureID imgui_texture;
 };
 
 enum SchedulerType {
@@ -134,7 +131,6 @@ private:
     std::mutex free_mutex;
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
-    std::optional<ImGui::RefCountedTexture> splash_img;
     std::vector<VAddr> vo_buffers_addr;
 };
 
