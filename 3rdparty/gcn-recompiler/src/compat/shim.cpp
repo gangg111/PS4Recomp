@@ -110,6 +110,8 @@ void SetDumpDir(const char* dir) {
         g_dump_enabled = true;
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::path(g_dump_dir) / "dumps", ec);
+        // The recompiler dumps into GetUserPath(ShaderDir) / "dumps".
+        Common::FS::SetUserPath(Common::FS::PathType::ShaderDir, g_dump_dir);
     } else {
         g_dump_dir.clear();
         g_dump_enabled = false;
@@ -189,13 +191,3 @@ const u32* GuestCode(u64 addr, u32 max_dwords) {
 }
 
 } // namespace GcnShim
-
-namespace Common::FS {
-
-std::filesystem::path GetUserPath(PathType) {
-    std::scoped_lock lk{GcnShim::g_cfg_mutex};
-    return GcnShim::g_dump_dir.empty() ? std::filesystem::path(".")
-                                       : std::filesystem::path(GcnShim::g_dump_dir);
-}
-
-} // namespace Common::FS

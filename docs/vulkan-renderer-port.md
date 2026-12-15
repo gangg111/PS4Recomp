@@ -117,8 +117,9 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 - **Settings**: the video core reads 27 settings; gcn-recompiler's `core/emulator_settings.h`
   has the three the shader recompiler reads. Only recompiler `.cpp` files use settings, no
   header the video core includes does, so the video core can get its own settings header.
-- **File access**: `common/io_file.cpp` and `common/path_util.cpp` from the import do not match
-  gcn-recompiler's reduced `io_file.h` and `path_util.h`. One `IOFile` must serve both trees.
+- **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler
+  (patch 6.37) and serve both trees. The runtime must call `Common::FS::SetUserDir` with the
+  app's data directory before the video core starts (pipeline cache, shader dumps).
 - **SRT walker**: the video core serialises shadPS4's x86 walker code (`walker_func`,
   `vk_pipeline_serialization.cpp`); gcn-recompiler replaced it with the `RunSrtProgram`
   bytecode, which the pipeline cache must serialise instead.

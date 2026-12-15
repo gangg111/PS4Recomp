@@ -32,6 +32,9 @@ set(GCN_SOURCES
     ${GCN_RECOMPILER_SOURCES}
     ${SIRIT_SOURCES}
     ${EXT}/fmt/src/format.cc
+    src/common/error.cpp
+    src/common/io_file.cpp
+    src/common/path_util.cpp
     src/video_core/amdgpu/pixel_format.cpp
     src/compat/shim.cpp
     src/api/gcn_recompiler.cpp
@@ -108,8 +111,25 @@ if (GCN_BUILD_TOOLS)
     if (GCN_BUILD_MSL)
         target_link_libraries(gcn_srt_reads PRIVATE ${GCN_SPIRV_CROSS_DIR}/libspirv-cross.a)
     endif()
+    # common/path_util and common/io_file as shared with shadps4-video (user paths, IOFile).
+    add_executable(gcn_paths_test tests/paths_test.cpp)
+    target_link_libraries(gcn_paths_test PRIVATE gcn_recompiler)
+    target_include_directories(gcn_paths_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${EXT}/fmt/include
+                               ${EXT}/magic_enum/include ${EXT}/boost)
+    target_compile_definitions(gcn_paths_test PRIVATE FMT_USE_NONTYPE_TEMPLATE_ARGS=0)
+    if (GCN_BUILD_MSL)
+        target_link_libraries(gcn_paths_test PRIVATE ${GCN_SPIRV_CROSS_DIR}/libspirv-cross.a)
+    endif()
     enable_testing()
     add_test(NAME gcn_srt_reads COMMAND gcn_srt_reads)
+    set(GCN_PATHS_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/paths_test_dir)
+    add_test(NAME gcn_paths_test_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${GCN_PATHS_TEST_DIR})
+    add_test(NAME gcn_paths_test_mkdir COMMAND ${CMAKE_COMMAND} -E make_directory ${GCN_PATHS_TEST_DIR})
+    add_test(NAME gcn_paths_test COMMAND gcn_paths_test ${GCN_PATHS_TEST_DIR})
+    set_tests_properties(gcn_paths_test_clean PROPERTIES FIXTURES_SETUP gcn_paths_clean)
+    set_tests_properties(gcn_paths_test_mkdir PROPERTIES FIXTURES_SETUP gcn_paths_dir
+                         FIXTURES_REQUIRED gcn_paths_clean)
+    set_tests_properties(gcn_paths_test PROPERTIES FIXTURES_REQUIRED gcn_paths_dir)
     # C-only smoke test proving the API is callable from C.
     add_executable(gcn_c_smoke tools/c_smoke.c)
     target_link_libraries(gcn_c_smoke PRIVATE gcn_recompiler)

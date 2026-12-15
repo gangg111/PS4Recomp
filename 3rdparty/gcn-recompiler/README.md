@@ -58,10 +58,13 @@ Vendored externals, each under its own license:
 - `noexcept` was removed mechanically from the copied recompiler, amdgpu and `common/enum.h`
   headers and sources. Asserts now throw `GcnShim::CompileError`, which the C API catches.
   An exception thrown inside a `noexcept` function would otherwise call `std::terminate`.
+- `common/io_file.{h,cpp}`, `common/path_util.{h,cpp}`, `common/error.{h,cpp}` and
+  `common/concepts.h` are shadPS4's, shared with `3rdparty/shadps4-video`. `path_util.cpp` has no
+  static initializer: the host sets the user directory (`Common::FS::SetUserDir`), and
+  `gcn_set_dump_dir` sets `PathType::ShaderDir`. `FindGameByID` was dropped.
 - Shims that replace shadPS4 infrastructure:
   - `core/emulator_settings.h`: constants. Inline fetch shader is off, DMA/BDA is off, and
     shader dumping is controlled at runtime.
-  - `common/path_util.h` and `common/io_file.h`: minimal dump-file writer.
   - `compat/shim.cpp`: the logging sink (stderr or a callback), asserts that throw, and the
     guest memory reader.
 

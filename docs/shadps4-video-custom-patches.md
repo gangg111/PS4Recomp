@@ -13,6 +13,9 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Why**: `3rdparty/gcn-recompiler/src` has the same paths, some with its patches
   (`Image::Is1DAs2D`, `MapNumberConversion`) and some reduced. Linking both copies would give
   two definitions of the same classes. The video core includes gcn-recompiler's copies.
+- **Moved to gcn-recompiler**: `common/{io_file,path_util,error}.cpp`, `common/error.h`,
+  `common/concepts.h`, with shadPS4's full `io_file.h` and `path_util.h` (gcn-recompiler patch
+  6.37, which also replaces the static user-path initializer with `SetUserDir`).
 
 #### Android window
 

@@ -25,7 +25,9 @@ rule): the 26 files `3rdparty/gcn-recompiler/src` also has, under the same paths
 identical to the import apart from line endings; `video_core/amdgpu/{resource,pixel_format,
 regs_shader}.h` carry gcn-recompiler's patches, `common/enum.h` lost `noexcept`, and
 `common/io_file.h`, `common/path_util.h` and `core/emulator_settings.h` are gcn-recompiler's
-reduced replacements. The video core is compiled with `pkg/runtime/vulkan/shim`, then this
+reduced replacements (`io_file.h` and `path_util.h` were since replaced there by
+shadPS4's full files, moved from this tree with `io_file.cpp`, `path_util.cpp`, `error.{h,cpp}`
+and `concepts.h`). The video core is compiled with `pkg/runtime/vulkan/shim`, then this
 `src`, then `3rdparty/gcn-recompiler/src` on the include path.
 
 Not copied: the shader recompiler (the video core uses `3rdparty/gcn-recompiler`'s, which has
