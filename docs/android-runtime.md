@@ -120,8 +120,8 @@ On a Galaxy Z Fold7 (Snapdragon 8 Elite, Android 17) all 17 checks pass folded (
 Without the presenter change for a new aspect ratio (`docs/shadps4-video-custom-patches.md`) the
 21:9 frame was pillarboxed as 16:9 and two checks fail. The checker rejects frames with their
 halves swapped, and the frame check failed on the black frame of the unallocated address.
-Unfolded (inner display, 2184x1968) the 13 checks before the 21:9 frame passed; the 21:9 frame
-is not yet checked there.
+Unfolded (inner display, 2184x1968) all 16 checks that apply there pass: both frames are
+letterboxed, the 21:9 one with taller bars.
 
 A game is 21:9 only if it renders 21:9: its frame, projection and HUD. That is a change to each
 game, not to the runtime; the host and the presenter show such a frame on the whole display.
