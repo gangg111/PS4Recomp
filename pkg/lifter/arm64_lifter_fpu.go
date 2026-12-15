@@ -572,7 +572,7 @@ func (l *Arm64Lifter) liftFpu(inst disasm.Instruction, nextPC uint64, lines []st
 		// guest register and NZCV.
 		lines = append(lines,
 			"    stp  x29, x30, [sp, #-16]!",
-			"    bl   _recomp_x87_fcos",
+			l.calls().blX87Fcos,
 			"    ldp  x29, x30, [sp], #16",
 		)
 		return lines, nil

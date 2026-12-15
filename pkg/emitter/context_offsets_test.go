@@ -1,6 +1,8 @@
 package emitter
 
 import (
+	"ps4-recomp/pkg/asmdialect"
+
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,7 +55,7 @@ func TestContextOffsetsMatchHeader(t *testing.T) {
 		t.Errorf("RECOMP_TCB_CTX_SLOT = %#x, the assembly uses 0x70", tcbSlot)
 	}
 
-	sources := map[string]string{"asm_trampoline.go:trampolineAsm": trampolineAsm}
+	sources := map[string]string{"asm_trampoline.go:trampolineAsm": trampolineAsm(asmdialect.MachO)}
 	lifterFiles, _ := filepath.Glob(filepath.Join("..", "lifter", "*.go"))
 	for _, f := range lifterFiles {
 		if matched, _ := filepath.Match("*_test.go", filepath.Base(f)); matched {

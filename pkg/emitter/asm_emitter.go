@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"ps4-recomp/pkg/asmdialect"
 	"ps4-recomp/pkg/disasm"
 	"ps4-recomp/pkg/elfloader"
 	"ps4-recomp/pkg/lifter"
@@ -71,9 +72,11 @@ func uniqueModuleNames(fileName string, aliases []string) []string {
 
 // AsmEmitter emits Apple Silicon ARM64 assembly (.s) files from disassembled functions.
 type AsmEmitter struct {
-	elf           *elfloader.LoadedELF
-	disasm        *disasm.Disassembler
-	lifter        *lifter.Arm64Lifter
+	elf    *elfloader.LoadedELF
+	disasm *disasm.Disassembler
+	lifter *lifter.Arm64Lifter
+	// dialect is the object format of the emitted assembly, the lifter's.
+	dialect       asmdialect.Dialect
 	shimMap       map[uint64]string
 	AppDir        string
 	CopyResources bool
@@ -195,10 +198,15 @@ func NewAsmEmitter(loaded *elfloader.LoadedELF, d *disasm.Disassembler, l *lifte
 		shimMap[addr] = unresolvedStubShim
 	}
 
+	var dialect asmdialect.Dialect
+	if l != nil {
+		dialect = l.Dialect()
+	}
 	return &AsmEmitter{
 		elf:        loaded,
 		disasm:     d,
 		lifter:     l,
+		dialect:    dialect,
 		shimMap:    shimMap,
 		unresolved: unresolved,
 		bb60fps:    isBloodborne109(loaded),
@@ -433,7 +441,7 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	w.WriteString(" (")
 	w.WriteString(strconv.Itoa(len(chunkAddrs)))
 	w.WriteString(" functions)\n")
-	w.WriteString(guestTextSection)
+	w.WriteString(e.dialect.GuestTextSection())
 	w.WriteString("\n.p2align 2\n\n")
 
 	var num [16]byte
@@ -446,7 +454,7 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 	for _, addr := range chunkAddrs {
 		if shim, isShimmed := e.shimMap[addr]; isShimmed {
 			// Forward directly to host shim via bridge
-			writeShimStub(w, fnSymbol(addr), shim, addr)
+			writeShimStub(w, e.dialect, fnSymbol(e.dialect, addr), shim, addr)
 			continue
 		}
 
@@ -460,9 +468,13 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 
 		// hexAddr must not alias num: the block labels below reuse num.
 		hexAddr := strconv.FormatUint(addr, 16)
-		w.WriteString(".globl _fn_0x")
+		w.WriteString(".globl ")
+		w.WriteString(e.dialect.SymPrefix())
+		w.WriteString("fn_0x")
 		w.WriteString(hexAddr)
-		w.WriteString("\n_fn_0x")
+		w.WriteByte('\n')
+		w.WriteString(e.dialect.SymPrefix())
+		w.WriteString("fn_0x")
 		w.WriteString(hexAddr)
 		w.WriteString(":\n")
 		w.WriteString(lifter.FunctionPrologue)
@@ -474,7 +486,9 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 				continue
 			}
 
-			w.WriteString("\nL_fn_0x")
+			w.WriteByte('\n')
+			w.WriteString(e.dialect.LocalPrefix())
+			w.WriteString("_fn_0x")
 			w.WriteString(hexAddr)
 			w.WriteString("_loc_0x")
 			w.Write(strconv.AppendUint(num[:0], blockAddr, 16))
@@ -534,7 +548,7 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 		}
 		w.WriteString("    ldr x30, [sp], #16\n    ret\n\n")
 	}
-	writeResumeTable(w, chunkIdx, resume)
+	writeResumeTable(w, e.dialect, chunkIdx, resume)
 
 	// Chunk registration function in C (for dispatch table)
 	regFileName := strings.TrimSuffix(path, ".s") + "_reg.c"
@@ -550,17 +564,22 @@ func (e *AsmEmitter) emitSingleAsmChunk(d *disasm.Disassembler, path string, chu
 type resumePoint struct{ guest, fn uint64 }
 
 // writeResumeTable emits the chunk's resume points as the RecompResumePoint array
-// _recomp_resume_chunk_<idx> (guest address, function entry, recompiled code of the block),
+// recomp_resume_chunk_<idx> (guest address, function entry, recompiled code of the block),
 // ended by a zero entry, for recomp_register_resume_points. Nothing when there are none.
-func writeResumeTable(w *bytes.Buffer, chunkIdx int, points []resumePoint) {
+func writeResumeTable(w *bytes.Buffer, d asmdialect.Dialect, chunkIdx int, points []resumePoint) {
 	if len(points) == 0 {
 		return
 	}
 	var gbuf, fbuf [16]byte
 	idx := strconv.Itoa(chunkIdx)
-	w.WriteString(".section __DATA,__const\n.p2align 3\n.globl _recomp_resume_chunk_")
+	w.WriteString(d.RelroSection())
+	w.WriteString("\n.p2align 3\n.globl ")
+	w.WriteString(d.SymPrefix())
+	w.WriteString("recomp_resume_chunk_")
 	w.WriteString(idx)
-	w.WriteString("\n_recomp_resume_chunk_")
+	w.WriteByte('\n')
+	w.WriteString(d.SymPrefix())
+	w.WriteString("recomp_resume_chunk_")
 	w.WriteString(idx)
 	w.WriteString(":\n")
 	for _, p := range points {
@@ -570,7 +589,9 @@ func writeResumeTable(w *bytes.Buffer, chunkIdx int, points []resumePoint) {
 		w.Write(guest)
 		w.WriteString(", 0x")
 		w.Write(fn)
-		w.WriteString(", L_fn_0x")
+		w.WriteString(", ")
+		w.WriteString(d.LocalPrefix())
+		w.WriteString("_fn_0x")
 		w.Write(fn)
 		w.WriteString("_loc_0x")
 		w.Write(guest)
@@ -579,26 +600,27 @@ func writeResumeTable(w *bytes.Buffer, chunkIdx int, points []resumePoint) {
 	w.WriteString("    .quad 0, 0, 0\n")
 }
 
-// guestTextSection holds all code that runs with the guest registers pinned in host registers:
-// recompiled functions, shim stubs and the indirect-branch entry points of the trampoline. The
-// runtime tells guest code from host code by this section (recomp_pc_in_guest_code).
-const guestTextSection = ".section __TEXT,__recomp_guest,regular,pure_instructions"
-
-// writeShimStub emits the guest-callable symbol of a host shim for guest address addr:
-// guest code calls it like any recompiled function (`_fn_0x<addr>`), and it hands the shim and
-// addr (stored to ctx->rip, so diagnostics name the shim a thread is in) to _recomp_call_shim.
-func writeShimStub(w *bytes.Buffer, sym, shim string, addr uint64) {
+// writeShimStub emits the guest-callable symbol of a host shim for guest address addr, in
+// dialect d: guest code calls it like any recompiled function (fnSymbol), and it hands the shim
+// and addr (stored to ctx->rip, so diagnostics name the shim a thread is in) to
+// recomp_call_shim.
+func writeShimStub(w *bytes.Buffer, d asmdialect.Dialect, sym, shim string, addr uint64) {
 	var num [20]byte
 	write := func(s string) { w.WriteString(s) }
 	write(".globl ")
 	write(sym)
 	write("\n")
 	write(sym)
-	write(":\n    adrp x0, _")
+	write(":\n    adrp x0, ")
+	write(d.SymPrefix())
 	write(shim)
-	write("@PAGE\n    add  x0, x0, _")
+	write(d.PageHiSuffix())
+	write("\n    add  x0, x0, ")
+	write(d.PageLoPrefix())
+	write(d.SymPrefix())
 	write(shim)
-	write("@PAGEOFF\n    movz x1, #0x")
+	write(d.PageLoSuffix())
+	write("\n    movz x1, #0x")
 	w.Write(strconv.AppendUint(num[:0], addr&0xffff, 16))
 	write("\n")
 	for shift := 16; shift < 64; shift += 16 {
@@ -610,13 +632,15 @@ func writeShimStub(w *bytes.Buffer, sym, shim string, addr uint64) {
 			write("\n")
 		}
 	}
-	write("    b    _recomp_call_shim\n\n")
+	write("    b    ")
+	write(d.SymPrefix())
+	write("recomp_call_shim\n\n")
 }
 
-// fnSymbol is the assembly symbol of the recompiled function at addr.
-func fnSymbol(addr uint64) string {
+// fnSymbol is the assembly symbol, in dialect d, of the recompiled function at addr.
+func fnSymbol(d asmdialect.Dialect, addr uint64) string {
 	var num [20]byte
-	return "_fn_0x" + string(strconv.AppendUint(num[:0], addr, 16))
+	return d.SymPrefix() + "fn_0x" + string(strconv.AppendUint(num[:0], addr, 16))
 }
 
 func (e *AsmEmitter) emitChunkRegistration(path string, chunkIdx int, chunkAddrs []uint64, hasResume bool) error {
@@ -661,9 +685,9 @@ func (e *AsmEmitter) emitChunkRegistration(path string, chunkIdx int, chunkAddrs
 }
 
 // EmitTrampoline writes the ARM64 assembly bridge between the host C runtime and guest
-// assembly (trampolineAsm).
+// assembly (trampolineAsm) in the emitter's dialect.
 func (e *AsmEmitter) EmitTrampoline(path string) error {
-	return writeFileIfChanged(path, []byte(trampolineAsm))
+	return writeFileIfChanged(path, []byte(trampolineAsm(e.dialect)))
 }
 
 // EmitDispatch ties all chunk registrations together.
@@ -1060,12 +1084,12 @@ func (e *AsmEmitter) EmitGuestModules(path string) error {
 	synthPath := strings.TrimSuffix(path, ".c") + "_synth.s"
 	var sBuf bytes.Buffer
 	sw := &sBuf
-	sw.WriteString("// Synthetic shims ARM64 bridge\n" + guestTextSection + "\n.p2align 2\n\n")
+	sw.WriteString("// Synthetic shims ARM64 bridge\n" + e.dialect.GuestTextSection() + "\n.p2align 2\n\n")
 	for _, entry := range synthList {
-		writeShimStub(sw, fnSymbol(entry.addr), entry.shim, entry.addr)
+		writeShimStub(sw, e.dialect, fnSymbol(e.dialect, entry.addr), entry.shim, entry.addr)
 	}
 	for _, addr := range unresolvedSynth {
-		writeShimStub(sw, fnSymbol(addr), unresolvedStubShim, addr)
+		writeShimStub(sw, e.dialect, fnSymbol(e.dialect, addr), unresolvedStubShim, addr)
 	}
 	return writeFileIfChanged(synthPath, sBuf.Bytes())
 }

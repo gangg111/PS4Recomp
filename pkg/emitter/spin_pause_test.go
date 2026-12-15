@@ -1,6 +1,8 @@
 package emitter
 
 import (
+	"ps4-recomp/pkg/asmdialect"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,7 +85,7 @@ func TestSpinPausePreservesGuestRegisters(t *testing.T) {
 	}
 	dir := t.TempDir()
 	asm, c, bin := filepath.Join(dir, "tramp.s"), filepath.Join(dir, "harness.c"), filepath.Join(dir, "harness")
-	if err := os.WriteFile(asm, []byte(trampolineAsm), 0o644); err != nil {
+	if err := os.WriteFile(asm, []byte(trampolineAsm(asmdialect.MachO)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(c, []byte(spinPauseHarness), 0o644); err != nil {

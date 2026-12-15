@@ -110,8 +110,8 @@ func (l *Arm64Lifter) liftMovs(inst disasm.Instruction, width int, lines []strin
 	var lblLoop, lblDone string
 	if rep {
 		l.labelCounter++
-		lblLoop = fmt.Sprintf("L_rep_movs_loop_%x_%d", inst.Address, l.labelCounter)
-		lblDone = fmt.Sprintf("L_rep_movs_done_%x_%d", inst.Address, l.labelCounter)
+		lblLoop = fmt.Sprintf("%s_rep_movs_loop_%x_%d", l.lpArg(), inst.Address, l.labelCounter)
+		lblDone = fmt.Sprintf("%s_rep_movs_done_%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 		lines = append(lines, fmt.Sprintf("    cbz x21, %s", lblDone), lblLoop+":")
 	}
 	lines = append(lines,
@@ -153,8 +153,8 @@ func (l *Arm64Lifter) liftStos(inst disasm.Instruction, width int, lines []strin
 	var lblLoop, lblDone string
 	if rep {
 		l.labelCounter++
-		lblLoop = fmt.Sprintf("L_rep_stos_loop_%x_%d", inst.Address, l.labelCounter)
-		lblDone = fmt.Sprintf("L_rep_stos_done_%x_%d", inst.Address, l.labelCounter)
+		lblLoop = fmt.Sprintf("%s_rep_stos_loop_%x_%d", l.lpArg(), inst.Address, l.labelCounter)
+		lblDone = fmt.Sprintf("%s_rep_stos_done_%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 		lines = append(lines, fmt.Sprintf("    cbz x21, %s", lblDone), lblLoop+":")
 	}
 	lines = append(lines,
@@ -179,7 +179,7 @@ func (l *Arm64Lifter) liftLods(inst disasm.Instruction, width int, lines []strin
 		// REP LODS: only the last element reaches the accumulator. RSI moves over the RCX - 1
 		// elements before it, the load and the final step complete the RCX steps.
 		l.labelCounter++
-		lblDone = fmt.Sprintf("L_rep_lods_done_%x_%d", inst.Address, l.labelCounter)
+		lblDone = fmt.Sprintf("%s_rep_lods_done_%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 		lines = append(lines,
 			fmt.Sprintf("    cbz x21, %s", lblDone),
 			"    sub x16, x21, #1",
@@ -276,8 +276,8 @@ func (l *Arm64Lifter) liftRepCompare(inst disasm.Instruction, name string, body,
 	}
 	l.labelCounter++
 	id := l.labelCounter
-	lblLoop := fmt.Sprintf("L_rep_%s_loop_%x_%d", name, inst.Address, id)
-	lblDone := fmt.Sprintf("L_rep_%s_done_%x_%d", name, inst.Address, id)
+	lblLoop := fmt.Sprintf("%s_rep_%s_loop_%x_%d", l.lpArg(), name, inst.Address, id)
+	lblDone := fmt.Sprintf("%s_rep_%s_done_%x_%d", l.lpArg(), name, inst.Address, id)
 	stopBranch := "b.ne" // REPE stops when not equal
 	if stopOnMatch {
 		stopBranch = "b.eq" // REPNE stops when equal

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ps4-recomp/pkg/asmdialect"
 	"ps4-recomp/pkg/disasm"
 
 	"golang.org/x/arch/x86/x86asm"
@@ -188,7 +189,8 @@ func getVectorDesc(reg x86asm.Reg) (isYmm bool, lowQ, highQ, lowV, highV, lowS, 
 	return false, "", "", "", "", "", "", false
 }
 
-// Arm64Lifter translates x86-64 instructions directly into Apple Silicon ARM64 assembly (.s).
+// Arm64Lifter translates x86-64 instructions directly into ARM64 assembly (.s), in the Mach-O
+// or ELF dialect (arm64_lifter_dialect.go).
 type Arm64Lifter struct {
 	knownFuncs    map[uint64]bool
 	currentFn     *disasm.Function
@@ -198,6 +200,8 @@ type Arm64Lifter struct {
 	cpol carryPol
 	// noTSO turns off acquire/release for non-stack guest memory (see arm64_lifter_tso.go).
 	noTSO bool
+	// dialect is the object format of the emitted assembly (symbol and label spelling).
+	dialect asmdialect.Dialect
 	// textCache memoizes the x86 text of instructions for the assembly comments. The same
 	// encoding repeats throughout a module and x86asm's formatting is expensive. x86asm's
 	// argument types (Reg, Mem, Rel, Imm) are all comparable, so Inst is a valid map key.
@@ -259,11 +263,11 @@ func (l *Arm64Lifter) EndBlock(last disasm.Instruction) []string {
 
 // localLabel returns the label of the block of fn that starts at target, or "" when target
 // is no block of fn.
-func localLabel(fn *disasm.Function, target uint64) string {
+func (l *Arm64Lifter) localLabel(fn *disasm.Function, target uint64) string {
 	if fn == nil || fn.Blocks[target] == nil {
 		return ""
 	}
-	return "L_fn_0x" + hexStr(fn.EntryAddr) + "_loc_0x" + hexStr(target)
+	return l.lp()+"_fn_0x" + hexStr(fn.EntryAddr) + "_loc_0x" + hexStr(target)
 }
 
 // branchTo returns the unconditional transfer to the direct branch target target: a branch to
@@ -271,14 +275,14 @@ func localLabel(fn *disasm.Function, target uint64) string {
 // dispatcher (recomp_indirect_jump with x0 = target). The caller brings C into the
 // block-boundary sense first when CF is live at target.
 func (l *Arm64Lifter) branchTo(fn *disasm.Function, target uint64) []string {
-	if lbl := localLabel(fn, target); lbl != "" {
+	if lbl := l.localLabel(fn, target); lbl != "" {
 		return []string{"    b " + lbl}
 	}
 	if l.IsKnownFunc(target) {
-		return []string{"    ldr x30, [sp], #16", "    b _fn_0x" + hexStr(target)}
+		return []string{"    ldr x30, [sp], #16", "    b " + l.sym() + "fn_0x" + hexStr(target)}
 	}
 	lines := loadImm64("x0", target)
-	return append(lines, "    ldr x30, [sp], #16", "    b _recomp_indirect_jump")
+	return append(lines, "    ldr x30, [sp], #16", l.calls().bIndirectJump)
 }
 
 // FunctionPrologue is the first instruction of every recompiled function. It pushes the
@@ -299,7 +303,7 @@ func (l *Arm64Lifter) liftRet(inst disasm.Instruction, fn *disasm.Function, line
 	if fn != nil {
 		entry = fn.EntryAddr
 	}
-	mismatch := "L_fn_0x" + hexStr(entry) + "_ret_mismatch_0x" + hexStr(inst.Address)
+	mismatch := l.lp()+"_fn_0x" + hexStr(entry) + "_ret_mismatch_0x" + hexStr(inst.Address)
 	var imm16 uint64
 	if imm, ok := inst.Inst.Args[0].(x86asm.Imm); ok {
 		imm16 = uint64(uint16(imm))
@@ -320,7 +324,7 @@ func (l *Arm64Lifter) liftRet(inst disasm.Instruction, fn *disasm.Function, line
 		"    ret",
 		mismatch+":",
 		"    movz x16, #0x"+hexStr(imm16),
-		"    b _recomp_ret_mismatch")
+		l.calls().bRetMismatch)
 }
 
 // fallsThrough reports whether control can continue after inst at the next instruction. The
@@ -468,6 +472,7 @@ func (l *Arm64Lifter) Clone() *Arm64Lifter {
 	return &Arm64Lifter{
 		knownFuncs: l.knownFuncs,
 		noTSO:      l.noTSO,
+		dialect:    l.dialect,
 	}
 }
 
@@ -482,8 +487,8 @@ func (l *Arm64Lifter) emitUnsupported(inst disasm.Instruction, reason string) []
 		msg = disasm.InstString(inst.Inst)
 	}
 	l.unsuppCounter++
-	strLabel := "L_unsupp_str_0x" + hexStr(inst.Address) + "_" + uitoa(l.unsuppCounter)
-	skipLabel := "L_unsupp_skip_0x" + hexStr(inst.Address) + "_" + uitoa(l.unsuppCounter)
+	strLabel := l.lp()+"_unsupp_str_0x" + hexStr(inst.Address) + "_" + uitoa(l.unsuppCounter)
+	skipLabel := l.lp()+"_unsupp_skip_0x" + hexStr(inst.Address) + "_" + uitoa(l.unsuppCounter)
 
 	var lines []string
 	lines = append(lines, "    // UNSUPPORTED: "+msg)
@@ -496,7 +501,7 @@ func (l *Arm64Lifter) emitUnsupported(inst disasm.Instruction, reason string) []
 	lines = append(lines, "    .balign 4")
 	lines = append(lines, skipLabel+":")
 	lines = append(lines, "    adr x2, "+strLabel)
-	lines = append(lines, "    b _recomp_unsupported_instruction")
+	lines = append(lines, l.calls().bUnsupported)
 	return lines
 }
 
@@ -856,7 +861,7 @@ func (l *Arm64Lifter) LiftInstructionToBuf(inst disasm.Instruction, nextPC uint6
 		l.cpol = carrySub
 	}
 	if err == nil {
-		lines = fixUpperHalves(inst.Inst, lines, start, fn != nil && fn.UsesYmm)
+		lines = l.fixUpperHalves(inst.Inst, lines, start, fn != nil && fn.UsesYmm)
 		if !l.noTSO {
 			lines = l.applyTSO(inst, lines, start)
 		}
@@ -988,7 +993,7 @@ func vecArg0IsSource(op x86asm.Op) bool {
 //     half of its XMM destination (VEX.128 zeroes it). In functions without YMM instructions no
 //     upper half is live (YMM registers are caller-saved), so the scratch use is harmless.
 //     Restoring also makes legacy SSE instructions keep their destination's upper half.
-func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []string {
+func (l *Arm64Lifter) fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []string {
 	body := lines[start:]
 	var opnd, scratch uint32
 	for _, ln := range body {
@@ -1066,7 +1071,7 @@ func fixUpperHalves(inst x86asm.Inst, lines []string, start int, ymmFn bool) []s
 		if len(f) == 0 || strings.HasPrefix(f[0], "//") {
 			continue
 		}
-		if f[0] == "ret" || f[0] == "br" || ((f[0] == "b" || strings.HasPrefix(f[0], "b.")) && len(f) > 1 && strings.HasPrefix(f[1], "L_fn_")) {
+		if f[0] == "ret" || f[0] == "br" || ((f[0] == "b" || strings.HasPrefix(f[0], "b.")) && len(f) > 1 && strings.HasPrefix(f[1], l.calls().fnLabelPrefix)) {
 			return lines // control leaves the instruction: no single restore point
 		}
 	}
@@ -1141,7 +1146,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 	case x86asm.PAUSE:
 		// The bridge stub preserves the guest registers and flags the guest keeps live while it
 		// counts consecutive pauses and may sleep briefly (PS4_SPIN_SLEEP_NS).
-		lines = append(lines, "    bl _recomp_spin_pause")
+		lines = append(lines, l.calls().blSpinPause)
 		return lines, nil
 
 	case x86asm.CLFLUSH:
@@ -1368,8 +1373,8 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			if !inst.CarryDead {
 				lines = append(lines, l.normalizeCarry()...)
 			}
-			outside := fmt.Sprintf("L_fn_0x%x_outside_0x%x", fn.EntryAddr, inst.Address)
-			skipLocal := fmt.Sprintf("L_fn_0x%x_not_local_0x%x", fn.EntryAddr, inst.Address)
+			outside := fmt.Sprintf("%s_fn_0x%x_outside_0x%x", l.lpArg(), fn.EntryAddr, inst.Address)
+			skipLocal := fmt.Sprintf("%s_fn_0x%x_not_local_0x%x", l.lpArg(), fn.EntryAddr, inst.Address)
 			lines = append(lines, "    mrs x17, nzcv")
 			lines = append(lines, loadImm64("x16", fn.EntryAddr)...)
 			lines = append(lines, fmt.Sprintf("    cmp %s, x16", targetReg))
@@ -1382,7 +1387,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			for _, blockAddr := range targets {
 				lines = append(lines, loadImm64("x16", blockAddr)...)
 				lines = append(lines, fmt.Sprintf("    eor x16, x16, %s", targetReg))
-				lines = append(lines, fmt.Sprintf("    cbz x16, L_fn_0x%x_loc_0x%x", fn.EntryAddr, blockAddr))
+				lines = append(lines, fmt.Sprintf("    cbz x16, %s_fn_0x%x_loc_0x%x", l.lpArg(), fn.EntryAddr, blockAddr))
 			}
 			lines = append(lines, fmt.Sprintf("    b %s", skipLocal))
 			lines = append(lines, fmt.Sprintf("%s:", outside))
@@ -1395,7 +1400,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
 				emitLocalJumpTable("x0")
 				lines = append(lines, "    ldr x30, [sp], #16")
-				lines = append(lines, "    b _recomp_indirect_jump")
+				lines = append(lines, l.calls().bIndirectJump)
 				return lines, nil
 			}
 		}
@@ -1404,7 +1409,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, "    ldr x0, [x28, x16]")
 			emitLocalJumpTable("x0")
 			lines = append(lines, "    ldr x30, [sp], #16")
-			lines = append(lines, "    b _recomp_indirect_jump")
+			lines = append(lines, l.calls().bIndirectJump)
 			return lines, nil
 		}
 		lines = append(lines, "    brk #0 // unsupported indirect jmp")
@@ -1417,10 +1422,10 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, loadImm64("x16", nextPC)...)
 			lines = append(lines, "    str x16, [x28, x26]")
 			if l.IsKnownFunc(target) {
-				lines = append(lines, fmt.Sprintf("    bl _fn_0x%x", target))
+				lines = append(lines, fmt.Sprintf("    bl %sfn_0x%x", l.symArg(), target))
 			} else {
 				lines = append(lines, loadImm64("x0", target)...)
-				lines = append(lines, "    bl _recomp_indirect_call")
+				lines = append(lines, l.calls().blIndirectCall)
 			}
 			return lines, nil
 		}
@@ -1430,7 +1435,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 				lines = append(lines, loadImm64("x16", nextPC)...)
 				lines = append(lines, "    str x16, [x28, x26]")
 				lines = append(lines, fmt.Sprintf("    mov x0, %s", desc.X))
-				lines = append(lines, "    bl _recomp_indirect_call")
+				lines = append(lines, l.calls().blIndirectCall)
 				return lines, nil
 			}
 		}
@@ -1440,7 +1445,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, "    sub x26, x26, #8")
 			lines = append(lines, loadImm64("x16", nextPC)...)
 			lines = append(lines, "    str x16, [x28, x26]")
-			lines = append(lines, "    bl _recomp_indirect_call")
+			lines = append(lines, l.calls().blIndirectCall)
 			return lines, nil
 		}
 		lines = append(lines, "    brk #0 // unsupported indirect call")
@@ -2170,7 +2175,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 			lines = append(lines, pre...)
 			if rel, ok := args[0].(x86asm.Rel); ok {
 				target := uint64(int64(nextPC) + int64(rel))
-				if lbl := localLabel(fn, target); lbl != "" {
+				if lbl := l.localLabel(fn, target); lbl != "" {
 					dist := int64(target) - int64(nextPC)
 					if dist < 0 {
 						dist = -dist
@@ -2181,7 +2186,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 					// For far targets, invert the condition and jump over an unconditional branch (+/- 128 MiB).
 					if dist > 16384 {
 						inv := invertArm64Cond(cond)
-						skipLabel := fmt.Sprintf("L_fn_0x%x_skip_%d", fn.EntryAddr, l.labelCounter)
+						skipLabel := fmt.Sprintf("%s_fn_0x%x_skip_%d", l.lpArg(), fn.EntryAddr, l.labelCounter)
 						l.labelCounter++
 						lines = append(lines, fmt.Sprintf("    b.%s %s", inv, skipLabel))
 						lines = append(lines, fmt.Sprintf("    b %s", lbl))
@@ -2191,7 +2196,7 @@ func (l *Arm64Lifter) liftInstructionInternal(inst disasm.Instruction, nextPC ui
 					}
 				} else {
 					inv := invertArm64Cond(cond)
-					skipLabel := fmt.Sprintf("L_fn_0x%x_skip_%d", fn.EntryAddr, l.labelCounter)
+					skipLabel := fmt.Sprintf("%s_fn_0x%x_skip_%d", l.lpArg(), fn.EntryAddr, l.labelCounter)
 					l.labelCounter++
 					lines = append(lines, fmt.Sprintf("    b.%s %s", inv, skipLabel))
 					lines = append(lines, l.branchTo(fn, target)...)

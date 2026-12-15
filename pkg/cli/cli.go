@@ -54,6 +54,9 @@ type Config struct {
 	Debug bool
 	// TSO: acquire loads and release stores for non-stack guest memory (x86 memory ordering).
 	TSO bool
+	// Target is the platform the recompiled program runs on: macos-arm64 (Mach-O, the
+	// default) or android-arm64 (ELF).
+	Target string
 	// JSON emits progress as JSON lines on stdout; the human log goes to stderr.
 	JSON bool
 	// PatchFile is a shadPS4-format patch XML; Patches are the names of its sets to apply to
@@ -102,6 +105,8 @@ Options:
   -g, -debug              Debug symbols: clang -g, local symbols kept, .dSYM next to the binary (default: false)
       -json               Emit progress as JSON lines on stdout (the log goes to stderr)
       -tso                x86 memory ordering: acquire/release for non-stack guest memory (default: true)
+      -target <platform>  Platform of the recompiled program: macos-arm64 or android-arm64
+                          (default: "macos-arm64"); android-arm64 emits ELF assembly and needs -compile=false
       -patches <xml>      shadPS4-format patch XML to apply to the executable before analysis
       -patch <name>       Name of a patch set in -patches to apply (repeatable)
   -h, -help               Show this help message
@@ -120,6 +125,7 @@ func normalizeArgs(args []string) ([]string, []string) {
 		"-app-dir": true, "--app-dir": true,
 		"-patches": true, "--patches": true,
 		"-patch": true, "--patch": true,
+		"-target": true, "--target": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -152,6 +158,7 @@ func ParseArgs(args []string) (*Config, error) {
 		OptLevel:  "2",
 		ChunkSize: 250,
 		TSO:       true,
+		Target:    targetMacOS,
 	}
 
 	var help bool
@@ -183,6 +190,7 @@ func ParseArgs(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.Debug, "debug", false, "Compile with debug symbols and write a .dSYM")
 	fs.BoolVar(&cfg.Debug, "g", false, "Compile with debug symbols (short)")
 	fs.BoolVar(&cfg.TSO, "tso", cfg.TSO, "x86 memory ordering: acquire/release for non-stack guest memory")
+	fs.StringVar(&cfg.Target, "target", cfg.Target, "Platform of the recompiled program: macos-arm64 or android-arm64")
 	fs.BoolVar(&cfg.JSON, "json", false, "Emit progress as JSON lines on stdout")
 	fs.StringVar(&cfg.PatchFile, "patches", "", "shadPS4-format patch XML applied before analysis")
 	fs.Var((*stringList)(&cfg.Patches), "patch", "Name of a patch set to apply (repeatable)")
@@ -237,6 +245,12 @@ func ParseArgs(args []string) (*Config, error) {
 
 	if cfg.ElfPath == "" {
 		return nil, fmt.Errorf("no input PS4 ELF binary specified\n%s", usageText)
+	}
+	if _, err := targetDialect(cfg.Target); err != nil {
+		return nil, err
+	}
+	if cfg.Target == targetAndroid && (cfg.Compile || cfg.Run || cfg.CopyResources) {
+		return nil, fmt.Errorf("-target %s emits the sources only: building them for Android is not implemented yet, pass -compile=false (and no -run or -standalone)", targetAndroid)
 	}
 
 	// Auto-detect AppDir (directory containing game files/assets if omitted)
@@ -561,6 +575,11 @@ func Execute(args []string) (err error) {
 
 	l := lifter.NewArm64Lifter(knownFuncs)
 	l.SetTSO(cfg.TSO)
+	dialect, err := targetDialect(cfg.Target)
+	if err != nil {
+		return err
+	}
+	l.SetDialect(dialect)
 	em := emitter.NewAsmEmitter(loaded, d, l, bindings)
 	em.AppDir = cfg.AppDir
 	em.CopyResources = cfg.CopyResources

@@ -3,6 +3,8 @@
 package emitter
 
 import (
+	"ps4-recomp/pkg/asmdialect"
+
 	"bytes"
 	"debug/elf"
 	"fmt"
@@ -172,7 +174,7 @@ func writeNonlocalChunk(t *testing.T, dir string) []string {
 func writeLiftedHelperFns(t *testing.T, path string) {
 	t.Helper()
 	var b strings.Builder
-	b.WriteString(guestTextSection + "\n.p2align 2\n\n")
+	b.WriteString(asmdialect.MachO.GuestTextSection() + "\n.p2align 2\n\n")
 	li := func(reg string, v uint64) {
 		fmt.Fprintf(&b, "    movz %s, #0x%x\n    movk %s, #0x%x, lsl #16\n", reg, v&0xffff, reg, v>>16)
 	}
@@ -217,7 +219,7 @@ func writeLiftedHelperFns(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	b.Reset()
-	b.WriteString(guestTextSection + "\n.p2align 2\n\n.globl _guest_helper_loop\n_guest_helper_loop:\n" + lifter.FunctionPrologue + "\n")
+	b.WriteString(asmdialect.MachO.GuestTextSection() + "\n.p2align 2\n\n.globl _guest_helper_loop\n_guest_helper_loop:\n" + lifter.FunctionPrologue + "\n")
 	for r, v := range map[int]int{20: 0xf001, 25: 0xf002, 12: 0xf00c, 13: 0xf00d, 14: 0xf00e, 15: 0xf00f} {
 		fmt.Fprintf(&b, "    movz x%d, #0x%x\n", r, v)
 	}
@@ -289,9 +291,9 @@ func buildBoundaryHarness(t *testing.T) string {
 		t.Fatal(err)
 	}
 	var stubs bytes.Buffer
-	stubs.WriteString(guestTextSection + "\n.p2align 2\n\n")
+	stubs.WriteString(asmdialect.MachO.GuestTextSection() + "\n.p2align 2\n\n")
 	for i, s := range boundaryStubs {
-		writeShimStub(&stubs, s[0], s[1], boundaryStubAddr(i))
+		writeShimStub(&stubs, asmdialect.MachO, s[0], s[1], boundaryStubAddr(i))
 	}
 	stubPath := filepath.Join(dir, "stubs_gen.s")
 	if err := os.WriteFile(stubPath, stubs.Bytes(), 0o644); err != nil {

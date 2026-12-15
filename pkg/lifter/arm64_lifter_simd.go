@@ -853,8 +853,8 @@ func (l *Arm64Lifter) liftVectorShift(inst disasm.Instruction, nextPC uint64, li
 	)
 
 	l.labelCounter++
-	skipLabel := fmt.Sprintf("L_vec_shift_skip_%d", l.labelCounter)
-	zeroLabel := fmt.Sprintf("L_vec_shift_zero_%d", l.labelCounter)
+	skipLabel := fmt.Sprintf("%s_vec_shift_skip_%d", l.lpArg(), l.labelCounter)
+	zeroLabel := fmt.Sprintf("%s_vec_shift_zero_%d", l.lpArg(), l.labelCounter)
 
 	op := inst.Inst.Op
 	limit := 64
@@ -2290,8 +2290,8 @@ func (l *Arm64Lifter) liftAvxShift(inst disasm.Instruction, nextPC uint64, lines
 	)
 
 	l.labelCounter++
-	skipLabel := fmt.Sprintf("L_vshift_skip_%d", l.labelCounter)
-	zeroLabel := fmt.Sprintf("L_vshift_zero_%d", l.labelCounter)
+	skipLabel := fmt.Sprintf("%s_vshift_skip_%d", l.lpArg(), l.labelCounter)
+	zeroLabel := fmt.Sprintf("%s_vshift_zero_%d", l.lpArg(), l.labelCounter)
 
 	limit := 64
 	switch op {

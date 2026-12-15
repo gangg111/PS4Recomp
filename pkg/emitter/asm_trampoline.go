@@ -1,8 +1,31 @@
 package emitter
 
-// trampolineAsm is the ARM64 bridge between the host C runtime and recompiled guest code
-// (trampoline_arm64.s). The guest-state contract is documented at _recomp_enter_guest.
-const trampolineAsm = `// ARM64 assembly bridge between the host C runtime and recompiled guest code.
+import (
+	"strings"
+
+	"ps4-recomp/pkg/asmdialect"
+)
+
+// trampolineAsm returns the ARM64 bridge between the host C runtime and recompiled guest code
+// (trampoline_arm64.s) in dialect d. The guest-state contract is documented at
+// recomp_enter_guest in trampolineTemplate.
+func trampolineAsm(d asmdialect.Dialect) string {
+	return strings.NewReplacer(
+		"%S%", d.SymPrefix(),
+		"%L%", d.LocalPrefix(),
+		"%HI%", d.PageHiSuffix(),
+		"%LOEND%", d.PageLoSuffix(),
+		"%LO%", d.PageLoPrefix(),
+		"%GUEST_SECTION%", d.GuestTextSection(),
+		"%SPLIT_LOCK_STORAGE%", d.ZeroFill(d.SymPrefix()+"recomp_split_lock", 64, 6),
+	).Replace(trampolineTemplate)
+}
+
+// trampolineTemplate is the trampoline with the dialect-specific spellings as placeholders:
+// %S% the C symbol prefix, %L% the assembler-local label prefix, %HI% the ADRP operand suffix,
+// %LO%/%LOEND% around the low-12-bit operand, %GUEST_SECTION% the guest code section and
+// %SPLIT_LOCK_STORAGE% the zero-initialized split-lock word.
+const trampolineTemplate = `// ARM64 assembly bridge between the host C runtime and recompiled guest code.
 .text
 .p2align 2
 
@@ -38,7 +61,7 @@ const trampolineAsm = `// ARM64 assembly bridge between the host C runtime and r
 // runs with the pinned registers holding the guest state; everywhere else ctx holds it (or the
 // live registers equal ctx).
 .macro GUEST_SECTION
-.section __TEXT,__recomp_guest,regular,pure_instructions
+%GUEST_SECTION%
 .p2align 2
 .endm
 .macro HOST_SECTION
@@ -48,8 +71,8 @@ const trampolineAsm = `// ARM64 assembly bridge between the host C runtime and r
 
 // Points x30 at label \l (in another section than the caller).
 .macro RETURN_TO l
-    adrp x30, \l@PAGE
-    add  x30, x30, \l@PAGEOFF
+    adrp x30, \l%HI%
+    add  x30, x30, %LO%\l%LOEND%
 .endm
 
 // Loads the 16 guest GPRs from the GuestContext at \c.
@@ -92,7 +115,7 @@ const trampolineAsm = `// ARM64 assembly bridge between the host C runtime and r
 // calls fn, and on return stores the 16 GPRs and xmm0-7 back to ctx (a callback's vector
 // arguments and result) and restores the host FPCR.
 //
-// Guest -> host, _recomp_call_shim (x0 = shim, x1 = its guest address; the shim stub branches
+// Guest -> host, %S%recomp_call_shim (x0 = shim, x1 = its guest address; the shim stub branches
 // here in place of a guest function): ctx = the TCB slot. Stores the shim's guest address to
 // ctx->rip (guest code itself never writes ctx->rip) and the 16 GPRs and xmm0-7 to ctx,
 // calls shim(ctx), then reloads from that same ctx (kept in the bridge frame, not looked up
@@ -117,18 +140,18 @@ const trampolineAsm = `// ARM64 assembly bridge between the host C runtime and r
 // return address and the guest RSP it was entered with (lifter.FunctionPrologue). While its
 // body runs, sp stays at that frame, so the frames of the active guest functions of one host
 // entry are contiguous from sp up to x29 (the frame of recomp_enter_guest). A RET whose RSP
-// is not the entry RSP goes to _recomp_ret_mismatch, which resumes a guest non-local transfer
+// is not the entry RSP goes to %S%recomp_ret_mismatch, which resumes a guest non-local transfer
 // (C++ exception unwinding) in the frame it targets. libc's longjmp is a shim that resumes a
-// setjmp recorded by _recomp_guest_setjmp (shim_guest_nonlocal_jump).
+// setjmp recorded by %S%recomp_guest_setjmp (shim_guest_nonlocal_jump).
 // Helpers the lifter calls inside one instruction (recomp_vpcmpistri, recomp_vpcmpe_stri,
 // recomp_vaeskeygenassist, recomp_x87_fcos below) keep every vector register.
 // --------------------------------------------------------------------------------------
 
 // void recomp_enter_guest(GuestContext *ctx, uint64_t target_fn)
 // x0 = ctx, x1 = target_fn
-.globl _recomp_enter_guest
+.globl %S%recomp_enter_guest
 // Frame: [sp] x29, x30; [sp+16] x19-x28; [sp+96] d8-d15; [sp+160] ctx, host FPCR.
-_recomp_enter_guest:
+%S%recomp_enter_guest:
     stp  x29, x30, [sp, #-176]!
     mov  x29, sp
     stp  x19, x20, [sp, #16]
@@ -163,20 +186,20 @@ _recomp_enter_guest:
     ldr  x27, [x0, #0x88]        // fs_base
     ldr  x28, [x0, #0x330]       // mem_base
 
-    // The guest function returns to Lenter_guest_ret (guest section: its registers are live
+    // The guest function returns to %L%enter_guest_ret (guest section: its registers are live
     // there until they are stored).
-    RETURN_TO Lenter_guest_ret
+    RETURN_TO %L%enter_guest_ret
     br   x1
 
 GUEST_SECTION
-Lenter_guest_ret:
+%L%enter_guest_ret:
     ldr  x0, [sp, #160]
     SAVE_GPRS x0
     SAVE_XMM0_7 x0
-    b    Lenter_guest_tail
+    b    %L%enter_guest_tail
 
 HOST_SECTION
-Lenter_guest_tail:
+%L%enter_guest_tail:
     ldr  x2, [sp, #168]          // host FPCR
     mrs  x3, fpcr
     cmp  x2, x3
@@ -195,14 +218,14 @@ Lenter_guest_tail:
     ldp  x29, x30, [sp], #176
     ret
 
-// _recomp_call_shim: calls a host C shim from guest code (see the contract above).
+// %S%recomp_call_shim: calls a host C shim from guest code (see the contract above).
 // x0 = shim, x1 = guest address of the shimmed function (stored to ctx->rip).
 // Frame: [sp] x29, x30; [sp+16] shim, ctx; [sp+32] guest FPCR. The frame record makes host
 // backtraces from inside a shim reach the guest function that called it (x30).
 // The entry, up to the stores of the guest registers, is in the guest section.
 GUEST_SECTION
-.globl _recomp_call_shim
-_recomp_call_shim:
+.globl %S%recomp_call_shim
+%S%recomp_call_shim:
     stp  x29, x30, [sp, #-48]!
     mov  x29, sp
     add  x2, x27, #0x70
@@ -211,10 +234,10 @@ _recomp_call_shim:
     str  x1, [x2, #0x80]         // rip
     SAVE_GPRS x2
     SAVE_XMM0_7 x2
-    b    Lcall_shim_host
+    b    %L%call_shim_host
 
 HOST_SECTION
-Lcall_shim_host:
+%L%call_shim_host:
     // Host code runs with round to nearest. FZ stays as the guest set it (flush to zero only
     // changes denormal results of host float math), so a guest with the default rounding mode
     // - TLOU's threads run with FTZ|DAZ - costs no FPCR write (msr fpcr serialises: ~12 ns).
@@ -252,7 +275,7 @@ Lcall_shim_host:
 // The lifter calls these with bl and keeps x8-x15 itself; every other guest register the
 // instruction does not write must survive, but C code clobbers v0-v7, v16-v31, the upper
 // halves of v8-v15 and NZCV. These entry points keep all 32 vector registers (and
-// _recomp_vaeskeygenassist NZCV, which the lifter does not set after it). Their guest-section
+// %S%recomp_vaeskeygenassist NZCV, which the lifter does not set after it). Their guest-section
 // part stores the GPRs to ctx (the TCB slot), so ctx holds the guest registers while the C
 // implementation runs; the host part reloads r8-r15 before returning, so every GPR is live
 // again when execution is back in guest code.
@@ -314,30 +337,30 @@ Lcall_shim_host:
 // (V)PCMPISTRI / (V)PCMPESTRI: C signature (ctx, src2, src1, imm8); results in ctx (rcx,
 // flags), which the lifter reads back.
 GUEST_SECTION
-.globl _recomp_vpcmpistri
-_recomp_vpcmpistri:
+.globl %S%recomp_vpcmpistri
+%S%recomp_vpcmpistri:
     stp  x29, x30, [sp, #-16]!
     mov  x29, sp
     HELPER_SAVE_GPRS
-    b    Lvpcmpistri_host
-.globl _recomp_vpcmpe_stri
-_recomp_vpcmpe_stri:
+    b    %L%vpcmpistri_host
+.globl %S%recomp_vpcmpe_stri
+%S%recomp_vpcmpe_stri:
     stp  x29, x30, [sp, #-16]!
     mov  x29, sp
     HELPER_SAVE_GPRS
-    b    Lvpcmpe_stri_host
+    b    %L%vpcmpe_stri_host
 
 HOST_SECTION
-Lvpcmpistri_host:
+%L%vpcmpistri_host:
     SAVE_Q0_31
-    bl   _recomp_vpcmpistri_impl
+    bl   %S%recomp_vpcmpistri_impl
     LOAD_Q0_31
     HELPER_LOAD_R8_R15
     ldp  x29, x30, [sp], #16
     ret
-Lvpcmpe_stri_host:
+%L%vpcmpe_stri_host:
     SAVE_Q0_31
-    bl   _recomp_vpcmpe_stri_impl
+    bl   %S%recomp_vpcmpe_stri_impl
     LOAD_Q0_31
     HELPER_LOAD_R8_R15
     ldp  x29, x30, [sp], #16
@@ -351,8 +374,8 @@ Lvpcmpe_stri_host:
 // the C library call in SAVE_Q0_31/LOAD_Q0_31, because the guest keeps xmm0-15 and the ymm upper
 // halves in v0-v31 and the counting half uses the general register set only.
 GUEST_SECTION
-.globl _recomp_spin_pause
-_recomp_spin_pause:
+.globl %S%recomp_spin_pause
+%S%recomp_spin_pause:
     stp  x29, x30, [sp, #-96]!
     mov  x29, sp
     mrs  x16, nzcv
@@ -361,18 +384,18 @@ _recomp_spin_pause:
     stp  x10, x11, [sp, #40]
     stp  x12, x13, [sp, #56]
     stp  x14, x15, [sp, #72]
-    b    Lspin_pause_host
+    b    %L%spin_pause_host
 
 HOST_SECTION
-Lspin_pause_host:
+%L%spin_pause_host:
     add  x0, x27, #0x70      // the running context, from the TCB slot
     ldr  x0, [x28, x0]
-    bl   _recomp_spin_pause_impl
-    cbz  w0, Lspin_pause_done
+    bl   %S%recomp_spin_pause_impl
+    cbz  w0, %L%spin_pause_done
     SAVE_Q0_31
-    bl   _recomp_spin_pause_sleep
+    bl   %S%recomp_spin_pause_sleep
     LOAD_Q0_31
-Lspin_pause_done:
+%L%spin_pause_done:
     ldp  x8,  x9,  [sp, #24]
     ldp  x10, x11, [sp, #40]
     ldp  x12, x13, [sp, #56]
@@ -386,22 +409,22 @@ Lspin_pause_done:
 // recomp_vaeskeygenassist_impl(xmm_reg_t s, uint8_t rcon) takes s in x0:x1 and rcon in w2
 // and returns in x0:x1 (AAPCS64, a 16-byte non-HFA union).
 GUEST_SECTION
-.globl _recomp_vaeskeygenassist
-_recomp_vaeskeygenassist:
+.globl %S%recomp_vaeskeygenassist
+%S%recomp_vaeskeygenassist:
     stp  x29, x30, [sp, #-32]!
     mov  x29, sp
     mrs  x16, nzcv
     str  x16, [sp, #16]
     HELPER_SAVE_GPRS
-    b    Lvaeskeygenassist_host
+    b    %L%vaeskeygenassist_host
 
 HOST_SECTION
-Lvaeskeygenassist_host:
+%L%vaeskeygenassist_host:
     SAVE_Q0_31
     and  w2, w0, #0xff
     fmov x0, d0
     mov  x1, v0.d[1]
-    bl   _recomp_vaeskeygenassist_impl
+    bl   %S%recomp_vaeskeygenassist_impl
     LOAD_Q0_31
     fmov d0, x0
     mov  v0.d[1], x1
@@ -415,23 +438,23 @@ Lvaeskeygenassist_host:
 // NZCV is kept. x87 arithmetic does not follow MXCSR: the C code runs with FPCR = 0 (round to
 // nearest, no flush to zero), and the guest FPCR is restored afterwards.
 GUEST_SECTION
-.globl _recomp_x87_fcos
-_recomp_x87_fcos:
+.globl %S%recomp_x87_fcos
+%S%recomp_x87_fcos:
     stp  x29, x30, [sp, #-32]!
     mov  x29, sp
     mrs  x17, nzcv
     str  x17, [sp, #16]
     HELPER_SAVE_GPRS
-    b    Lx87_fcos_host
+    b    %L%x87_fcos_host
 
 HOST_SECTION
-Lx87_fcos_host:
+%L%x87_fcos_host:
     SAVE_Q0_31
     mrs  x17, fpcr
     str  x17, [sp, #512 + 24]
     msr  fpcr, xzr
     mov  x0, x16
-    bl   _recomp_x87_fcos_impl
+    bl   %S%recomp_x87_fcos_impl
     ldr  x17, [sp, #512 + 24]
     msr  fpcr, x17
     LOAD_Q0_31
@@ -441,7 +464,7 @@ Lx87_fcos_host:
     ldp  x29, x30, [sp], #32
     ret
 
-// Slow path of _recomp_indirect_call/_recomp_indirect_jump: the target is not in the
+// Slow path of %S%recomp_indirect_call/%S%recomp_indirect_jump: the target is not in the
 // dispatch table; recomp_dispatch_external reports it. x0 = guest target RIP.
 .macro DISPATCH_EXTERNAL
     stp  x29, x30, [sp, #-32]!
@@ -454,7 +477,7 @@ Lx87_fcos_host:
 98:
     ldr  x1, [sp, #16]
     mov  x0, x2
-    bl   _recomp_dispatch_external
+    bl   %S%recomp_dispatch_external
     ldr  x0, [sp, #24]
     cbz  x0, 97f
     LOAD_GPRS x0
@@ -468,8 +491,8 @@ Lx87_fcos_host:
 // Dispatch table lookup (recomp_context.h) of the guest RIP in x0; branches to the recompiled
 // function, or falls through to 99 when the target is unknown.
 .macro DISPATCH_LOOKUP
-    adrp x16, _g_dispatch_l1@PAGE
-    add  x16, x16, _g_dispatch_l1@PAGEOFF
+    adrp x16, %S%g_dispatch_l1%HI%
+    add  x16, x16, %LO%%S%g_dispatch_l1%LOEND%
     lsr  x17, x0, #32
     and  x17, x17, #0xffff
     ldr  x16, [x16, x17, lsl #3]
@@ -495,23 +518,23 @@ Lx87_fcos_host:
 // The indirect-branch entry points run with the guest registers live: guest code section.
 GUEST_SECTION
 
-// _recomp_indirect_call: calls a guest function via dispatch. x0 = guest target RIP.
-.globl _recomp_indirect_call
-_recomp_indirect_call:
+// %S%recomp_indirect_call: calls a guest function via dispatch. x0 = guest target RIP.
+.globl %S%recomp_indirect_call
+%S%recomp_indirect_call:
     DISPATCH_LOOKUP
 99:
     DISPATCH_EXTERNAL
 
-// _recomp_indirect_jump: jumps to a guest function via dispatch. x0 = guest target RIP.
-.globl _recomp_indirect_jump
-_recomp_indirect_jump:
+// %S%recomp_indirect_jump: jumps to a guest function via dispatch. x0 = guest target RIP.
+.globl %S%recomp_indirect_jump
+%S%recomp_indirect_jump:
     DISPATCH_LOOKUP
 99:
     DISPATCH_EXTERNAL
 
 // Non-local control transfer: setjmp / longjmp
-.globl _recomp_guest_setjmp
-_recomp_guest_setjmp:
+.globl %S%recomp_guest_setjmp
+%S%recomp_guest_setjmp:
     ldr  x17, [x28, x26]
     add  x26, x26, #8
 
@@ -557,7 +580,7 @@ _recomp_guest_setjmp:
     add  x2, x27, #0x70
     ldr  x0, [x28, x2]         // ctx
     add  x1, sp, #16           // &rec
-    bl   _recomp_save_jmp_record
+    bl   %S%recomp_save_jmp_record
 
     // Restore guest registers x8..x15
     ldp  x8,  x9,  [sp, #112]
@@ -569,8 +592,8 @@ _recomp_guest_setjmp:
     mov  x19, #0               // guest RAX = 0
     ret
 
-.globl _recomp_guest_do_longjmp
-_recomp_guest_do_longjmp:
+.globl %S%recomp_guest_do_longjmp
+%S%recomp_guest_do_longjmp:
     ldr  x26, [x1, #32]        // guest_rsp
     ldr  x25, [x1, #40]        // guest_rbp
     ldr  x20, [x1, #48]        // guest_rbx
@@ -593,7 +616,7 @@ _recomp_guest_do_longjmp:
     ret
 
 // ---- Returns to another frame ---------------------------------------------------------
-// _recomp_ret_mismatch: a RET found the guest RSP (x26) different from the RSP its function
+// %S%recomp_ret_mismatch: a RET found the guest RSP (x26) different from the RSP its function
 // was entered with (the second word of its host frame). Entry: the RET has popped its host
 // frame (sp is past it, x30 holds its host return address), x26 points at the guest return
 // address, x16 = the bytes RET imm16 releases past it; the guest registers are live.
@@ -609,8 +632,8 @@ _recomp_guest_do_longjmp:
 // (an exception landing pad); execution continues there with that frame, the frames below it
 // discarded. It reports and aborts when there is none.
 GUEST_SECTION
-.globl _recomp_ret_mismatch
-_recomp_ret_mismatch:
+.globl %S%recomp_ret_mismatch
+%S%recomp_ret_mismatch:
     ldr  x0, [x28, x26]          // the guest return address
     add  x26, x26, #8
     add  x26, x26, x16           // RSP after the RET
@@ -619,11 +642,11 @@ _recomp_ret_mismatch:
     cbz  x17, 1f
     ldr  x17, [sp, #8]           // entry RSP of the activation at sp
     sub  x17, x17, x26
-    tbnz x17, #63, Lret_nonlocal
+    tbnz x17, #63, %L%ret_nonlocal
 1:
     ret
 
-Lret_nonlocal:
+%L%ret_nonlocal:
     // The resolver is C: keep the guest registers it may clobber (x8-x15, all vector
     // registers) below sp, where the frames being discarded were, and the GPRs in ctx.
     SAVE_Q0_31
@@ -632,15 +655,15 @@ Lret_nonlocal:
     stp  x12, x13, [sp, #32]
     stp  x14, x15, [sp, #48]
     HELPER_SAVE_GPRS
-    b    Lret_nonlocal_host
+    b    %L%ret_nonlocal_host
 
 HOST_SECTION
-Lret_nonlocal_host:
+%L%ret_nonlocal_host:
     mov  x3, x0                  // the guest return address
     mov  x0, x16                 // ctx (its rsp: the RSP after the RET)
     add  x1, sp, #576            // the host frame the RET left sp at
     mov  x2, x29
-    bl   _recomp_resolve_nonlocal_ret
+    bl   %S%recomp_resolve_nonlocal_ret
     mov  x16, x0                 // recompiled code of the resume point
     mov  x17, x1                 // host frame of the activation that owns it
     ldp  x10, x11, [sp, #16]
@@ -652,9 +675,9 @@ Lret_nonlocal_host:
     br   x16
 
 // ---- Split locks --------------------------------------------------------------------------
-// _recomp_split_lock: the lock word of guest LOCK operations whose operand crosses a 16-byte
+// %S%recomp_split_lock: the lock word of guest LOCK operations whose operand crosses a 16-byte
 // boundary, which no ARMv8 atomic can update (the lifter's splitGuard): 0 free, 1 held. It has
 // a cache line of its own.
-.globl _recomp_split_lock
-.zerofill __DATA,__bss,_recomp_split_lock,64,6
+.globl %S%recomp_split_lock
+%SPLIT_LOCK_STORAGE%
 `

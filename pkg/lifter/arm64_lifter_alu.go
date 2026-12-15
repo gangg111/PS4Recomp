@@ -692,7 +692,7 @@ func (l *Arm64Lifter) liftShift(inst disasm.Instruction, nextPC uint64, lines []
 		if flags {
 			skip := ""
 			if immCount < 0 {
-				skip = fmt.Sprintf("L_shift_0x%x_%d", inst.Address, l.labelCounter)
+				skip = fmt.Sprintf("%s_shift_0x%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 				l.labelCounter++
 				lines = append(lines, fmt.Sprintf("    cbz w1, %s", skip))
 			}
@@ -774,7 +774,7 @@ func (l *Arm64Lifter) liftShift(inst disasm.Instruction, nextPC uint64, lines []
 	if flags {
 		skip := ""
 		if immCount < 0 {
-			skip = fmt.Sprintf("L_shift_0x%x_%d", inst.Address, l.labelCounter)
+			skip = fmt.Sprintf("%s_shift_0x%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 			l.labelCounter++
 			lines = append(lines, fmt.Sprintf("    cbz w1, %s", skip))
 		}
@@ -1227,8 +1227,8 @@ func (l *Arm64Lifter) liftCmpxchg(inst disasm.Instruction, nextPC uint64, lines 
 
 	l.cpol = carrySub // flags of CMP accumulator, destination
 	l.labelCounter++
-	failLbl := fmt.Sprintf("L_cmpxchg_fail_%d", l.labelCounter)
-	endLbl := fmt.Sprintf("L_cmpxchg_end_%d", l.labelCounter)
+	failLbl := fmt.Sprintf("%s_cmpxchg_fail_%d", l.lpArg(), l.labelCounter)
+	endLbl := fmt.Sprintf("%s_cmpxchg_end_%d", l.lpArg(), l.labelCounter)
 
 	if dstReg, okDst := dst.(x86asm.Reg); okDst {
 		if dstDesc, okDstDesc := arm64RegMap[dstReg]; okDstDesc {
@@ -2141,7 +2141,7 @@ func (l *Arm64Lifter) liftShldShrd(inst disasm.Instruction, nextPC uint64, lines
 	lines = append(lines, rs...)
 	skip := ""
 	if immCount < 0 {
-		skip = fmt.Sprintf("L_shxd_0x%x_%d", inst.Address, l.labelCounter)
+		skip = fmt.Sprintf("%s_shxd_0x%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 		l.labelCounter++
 		lines = append(lines, fmt.Sprintf("    cbz w1, %s", skip))
 	}
@@ -2287,7 +2287,7 @@ func (l *Arm64Lifter) liftRclRcr(inst disasm.Instruction, nextPC uint64, lines [
 	lines = append(lines, load...)
 	skip := ""
 	if immCount < 0 {
-		skip = fmt.Sprintf("L_rcx_0x%x_%d", inst.Address, l.labelCounter)
+		skip = fmt.Sprintf("%s_rcx_0x%x_%d", l.lpArg(), inst.Address, l.labelCounter)
 		l.labelCounter++
 		lines = append(lines, fmt.Sprintf("    cbz w1, %s", skip))
 	}

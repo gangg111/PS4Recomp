@@ -358,8 +358,8 @@ func (l *Arm64Lifter) orderedAccess(ind, op, data, addr, a, plain string) []stri
 		return append([]string{host}, ordered...)
 	}
 	l.labelCounter++
-	fast := "L_tso_ok_" + uitoa(l.labelCounter)
-	done := "L_tso_done_" + uitoa(l.labelCounter)
+	fast := l.lp()+"_tso_ok_" + uitoa(l.labelCounter)
+	done := l.lp()+"_tso_done_" + uitoa(l.labelCounter)
 	out := make([]string, 0, len(ordered)+7)
 	out = append(out,
 		ind+"add "+a+", "+addr+", #"+strconv.Itoa(size-1),

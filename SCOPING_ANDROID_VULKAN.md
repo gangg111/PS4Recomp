@@ -143,9 +143,19 @@ IME, pad keyboard), which belong to the Android host and the Vulkan renderer.
 Order:
 1. CLI target `android-arm64`: NDK clang, `--target=aarch64-linux-android30`. The CLI itself now
    builds and runs on Windows (`buildcancel_windows.go`).
-2. Emitter dialect as a typed target config inside the emitter (ELF: `:lo12:`, no `_` prefix,
-   `.L` labels, `.type/.size`, `__start_/__stop_` section bounds). Existing emitter tests keep the
-   Mach-O output unchanged. The macOS build itself cannot be tested on this machine.
+2. DONE: assembly dialect (`pkg/asmdialect`), selected with `-target android-arm64` (ELF) or
+   `macos-arm64` (Mach-O, default); the lifter owns it and the emitter reads it from the lifter.
+   ELF spelling: no `_` prefix, `.L` local labels, `:lo12:`, section `recomp_guest` (the linker
+   defines `__start_recomp_guest`/`__stop_recomp_guest`), resume tables in `.data.rel.ro`.
+   Evidence on `hello_world.elf`: the Mach-O output is byte-identical to the output before the
+   change (48 of 48 files); all 23 ELF assembly files assemble with NDK clang
+   `--target=aarch64-linux-android30 -march=armv8.5-a` (no SVE: the Fold7 has none); assembling
+   the same sources in both dialects gives code sections of equal size whose only differing words
+   (6,594) are B/BL to global symbols that ELF leaves to the linker (`R_AARCH64_CALL26`/`JUMP26`
+   at exactly those offsets); defined and undefined symbol sets are equal modulo the prefix
+   (9,926 and 5,431). Lifter allocations are unchanged (BenchmarkLiftAll). The runtime still
+   reads the Mach-O section bounds (`recomp_runtime.c:967`): that is part of step 3. The macOS
+   build itself cannot be tested on this machine.
 3. Linux implementations of the Mach APIs used on the hello_world path, in new files.
    `MAP_FIXED_NOREPLACE`, host page size from `sysconf`.
 4. Run on the Fold from `adb shell`, then from an installed APK (`untrusted_app` domain).

@@ -101,7 +101,7 @@ func (l *Arm64Lifter) liftMaskmov(inst disasm.Instruction, nextPC uint64, lines 
 			}
 			for i := 0; i < numLanes; i++ {
 				l.labelCounter++
-				lblSkip := fmt.Sprintf("L_maskmov_s_skip_%x_%d_%d", inst.Address, baseOffset+i, l.labelCounter)
+				lblSkip := fmt.Sprintf("%s_maskmov_s_skip_%x_%d_%d", l.lpArg(), inst.Address, baseOffset+i, l.labelCounter)
 				lines = append(lines,
 					fmt.Sprintf("    %s  x17, %s.%s[%d]", movOp, maskV, elemStr, i),
 					fmt.Sprintf("    tbz  x17, #%d, %s", bit, lblSkip),
@@ -141,8 +141,8 @@ func (l *Arm64Lifter) liftMaskmov(inst disasm.Instruction, nextPC uint64, lines 
 			for i := 0; i < numLanes; i++ {
 				l.labelCounter++
 				id := l.labelCounter
-				lblZero := fmt.Sprintf("L_maskmov_l_zero_%x_%d_%d", inst.Address, baseOffset+i, id)
-				lblDone := fmt.Sprintf("L_maskmov_l_done_%x_%d_%d", inst.Address, baseOffset+i, id)
+				lblZero := fmt.Sprintf("%s_maskmov_l_zero_%x_%d_%d", l.lpArg(), inst.Address, baseOffset+i, id)
+				lblDone := fmt.Sprintf("%s_maskmov_l_done_%x_%d_%d", l.lpArg(), inst.Address, baseOffset+i, id)
 				lines = append(lines,
 					fmt.Sprintf("    %s  x17, %s.%s[%d]", movOp, maskV, elemStr, i),
 					fmt.Sprintf("    tbz  x17, #%d, %s", bit, lblZero),
@@ -200,8 +200,8 @@ func (l *Arm64Lifter) liftMaskmovdqu(inst disasm.Instruction, nextPC uint64, lin
 
 	l.labelCounter++
 	id := l.labelCounter
-	lblDone := fmt.Sprintf("L_maskmovdqu_done_%x_%d", inst.Address, id)
-	lblHigh := fmt.Sprintf("L_maskmovdqu_high_%x_%d", inst.Address, id)
+	lblDone := fmt.Sprintf("%s_maskmovdqu_done_%x_%d", l.lpArg(), inst.Address, id)
+	lblHigh := fmt.Sprintf("%s_maskmovdqu_high_%x_%d", l.lpArg(), inst.Address, id)
 
 	// Low 8 bytes
 	lines = append(lines,
@@ -210,7 +210,7 @@ func (l *Arm64Lifter) liftMaskmovdqu(inst disasm.Instruction, nextPC uint64, lin
 	)
 	for i := 0; i < 8; i++ {
 		l.labelCounter++
-		lblSkip := fmt.Sprintf("L_maskmovdqu_skip_%x_%d_%d", inst.Address, i, l.labelCounter)
+		lblSkip := fmt.Sprintf("%s_maskmovdqu_skip_%x_%d_%d", l.lpArg(), inst.Address, i, l.labelCounter)
 		lines = append(lines,
 			fmt.Sprintf("    tbz  x17, #%d, %s", i*8+7, lblSkip),
 			fmt.Sprintf("    umov w5, %s.b[%d]", dLowV, i),
@@ -227,7 +227,7 @@ func (l *Arm64Lifter) liftMaskmovdqu(inst disasm.Instruction, nextPC uint64, lin
 	)
 	for i := 0; i < 8; i++ {
 		l.labelCounter++
-		lblSkip := fmt.Sprintf("L_maskmovdqu_skip_%x_%d_%d", inst.Address, i+8, l.labelCounter)
+		lblSkip := fmt.Sprintf("%s_maskmovdqu_skip_%x_%d_%d", l.lpArg(), inst.Address, i+8, l.labelCounter)
 		lines = append(lines,
 			fmt.Sprintf("    tbz  x17, #%d, %s", i*8+7, lblSkip),
 			fmt.Sprintf("    umov w5, %s.b[%d]", dLowV, i+8),
@@ -475,7 +475,7 @@ func (l *Arm64Lifter) liftVphminposuw(inst disasm.Instruction, nextPC uint64, li
 		"    mov   v20.h[1], wzr",
 	)
 	for i := 7; i >= 0; i-- {
-		skipMatch := fmt.Sprintf("L_phminposuw_skip_%d_%d", l.labelCounter, i)
+		skipMatch := fmt.Sprintf("%s_phminposuw_skip_%d_%d", l.lpArg(), l.labelCounter, i)
 		lines = append(lines,
 			fmt.Sprintf("    umov  w16, %s.h[%d]", sLow, i),
 			"    cmp   w16, w17",
@@ -544,7 +544,7 @@ func (l *Arm64Lifter) liftAes(inst disasm.Instruction, nextPC uint64, lines []st
 			"    stp  x12, x13, [sp, #32]",
 			"    stp  x14, x15, [sp, #48]",
 			fmt.Sprintf("    mov  w0, #%d", uint8(imm)),
-			"    bl   _recomp_vaeskeygenassist",
+			l.calls().blVaeskeygenassist,
 			"    ldp  x8,  x9,  [sp, #0]",
 			"    ldp  x10, x11, [sp, #16]",
 			"    ldp  x12, x13, [sp, #32]",
@@ -678,10 +678,10 @@ func (l *Arm64Lifter) liftLoop(inst disasm.Instruction, nextPC uint64, fn *disas
 	if !inst.CarryDead {
 		lines = append(lines, l.normalizeCarry()...)
 	}
-	localLbl := localLabel(fn, target)
+	localLbl := l.localLabel(fn, target)
 	local := localLbl != ""
 	l.labelCounter++
-	skip := fmt.Sprintf("L_%s_skip_%x_%d", strings.ToLower(op.String()), inst.Address, l.labelCounter)
+	skip := fmt.Sprintf("%s_%s_skip_%x_%d", l.lpArg(), strings.ToLower(op.String()), inst.Address, l.labelCounter)
 	far := func() { lines = append(lines, l.branchTo(fn, target)...) }
 
 	switch op {
@@ -941,7 +941,7 @@ func (l *Arm64Lifter) liftPcmpistri(inst disasm.Instruction, nextPC uint64, line
 	lines = append(lines, l.emitLoadCtxPtr("x0")...)
 	lines = append(lines,
 		fmt.Sprintf("    mov  w3, #%d", immVal&0xff),
-		"    bl   _recomp_vpcmpistri",
+		l.calls().blVpcmpistri,
 		"    ldp  x8,  x9,  [sp, #32]",
 		"    ldp  x10, x11, [sp, #48]",
 		"    ldp  x12, x13, [sp, #64]",
@@ -1019,7 +1019,7 @@ func (l *Arm64Lifter) liftPcmpestri(inst disasm.Instruction, nextPC uint64, line
 		"    str  x19, [x0, #0]",
 		"    str  x22, [x0, #16]",
 		fmt.Sprintf("    mov  w3, #%d", immVal&0xff),
-		"    bl   _recomp_vpcmpe_stri",
+		l.calls().blVpcmpeStri,
 		"    ldp  x8,  x9,  [sp, #32]",
 		"    ldp  x10, x11, [sp, #48]",
 		"    ldp  x12, x13, [sp, #64]",

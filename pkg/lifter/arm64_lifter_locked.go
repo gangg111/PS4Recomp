@@ -152,9 +152,6 @@ func (l *Arm64Lifter) logicFlags(size int, armOp, old, b string) []string {
 	return []string{fmt.Sprintf("    %s w3, %s, %s", armOp, old, b), fmt.Sprintf("    lsl w3, w3, #%d", sh), "    tst w3, w3"}
 }
 
-// splitLockSym is the runtime's split-lock word (emitter trampoline): 0 free, 1 held.
-const splitLockSym = "_recomp_split_lock"
-
 // The ALU instructions of the split fallback of LDCLR (old & ~operand) and LDSET (old | operand).
 const (
 	armBic = "bic"
@@ -175,7 +172,7 @@ func (l *Arm64Lifter) splitGuard(size int, atomic, slow []string) []string {
 	}
 	l.labelCounter++
 	n := uitoa(uint64(l.labelCounter))
-	split, spin, done := "L_split_"+n, "L_split_spin_"+n, "L_split_done_"+n
+	split, spin, done := l.lp()+"_split_"+n, l.lp()+"_split_spin_"+n, l.lp()+"_split_done_"+n
 	out := make([]string, 0, len(atomic)+len(slow)+18)
 	out = append(out,
 		fmt.Sprintf("    add x17, x16, #%d", size-1),
@@ -185,8 +182,8 @@ func (l *Arm64Lifter) splitGuard(size int, atomic, slow []string) []string {
 	out = append(out, atomic...)
 	out = append(out, "    b "+done,
 		split+":",
-		"    adrp x30, "+splitLockSym+"@PAGE",
-		"    add x30, x30, "+splitLockSym+"@PAGEOFF",
+		l.calls().adrpSplitLock,
+		l.calls().addSplitLock,
 		spin+":",
 		"    mov w17, #1",
 		"    swpa w17, w17, [x30]",
@@ -194,8 +191,8 @@ func (l *Arm64Lifter) splitGuard(size int, atomic, slow []string) []string {
 		"    dmb ish")
 	out = append(out, slow...)
 	return append(out,
-		"    adrp x30, "+splitLockSym+"@PAGE",
-		"    add x30, x30, "+splitLockSym+"@PAGEOFF",
+		l.calls().adrpSplitLock,
+		l.calls().addSplitLock,
 		"    stlr wzr, [x30]",
 		"    dmb ish",
 		done+":")
@@ -217,7 +214,7 @@ func (l *Arm64Lifter) lseAtomic(op string, size int, rs, rt string) []string {
 		slow = []string{fmt.Sprintf("    ldr%s %s, [x16]", ms, rt), fmt.Sprintf("    str%s %s, [x16]", ms, rs)}
 	case "cas":
 		l.labelCounter++
-		skip := "L_split_cas_" + uitoa(uint64(l.labelCounter))
+		skip := l.lp()+"_split_cas_" + uitoa(uint64(l.labelCounter))
 		slow = []string{
 			fmt.Sprintf("    ldr%s %s, [x16]", ms, r17),
 			fmt.Sprintf("    eor %s, %s, %s", r30, r17, rs),
@@ -249,7 +246,7 @@ func (l *Arm64Lifter) lseAtomic(op string, size int, rs, rt string) []string {
 // may run more than once.
 func (l *Arm64Lifter) exclusiveLoop(size int, body []string) []string {
 	l.labelCounter++
-	lbl := fmt.Sprintf("L_lock_loop_%d", l.labelCounter)
+	lbl := fmt.Sprintf("%s_lock_loop_%d", l.lpArg(), l.labelCounter)
 	s := atomicSuffix(size)
 	lines := []string{fmt.Sprintf("%s:", lbl), fmt.Sprintf("    ldaxr%s %s, [x16]", s, sizedReg(size, 17))}
 	lines = append(lines, body...)
@@ -269,7 +266,7 @@ func (l *Arm64Lifter) exclusiveLoop(size int, body []string) []string {
 // full barrier.
 func (l *Arm64Lifter) failBarrier() []string {
 	l.labelCounter++
-	lbl := fmt.Sprintf("L_lock_cas_ok_%d", l.labelCounter)
+	lbl := fmt.Sprintf("%s_lock_cas_ok_%d", l.lpArg(), l.labelCounter)
 	return []string{fmt.Sprintf("    b.eq %s", lbl), "    dmb ish", fmt.Sprintf("%s:", lbl)}
 }
 
