@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * The symbols a title's shared library exports: JNI_OnLoad only, which registers the host's
+ * native methods (host/ps4_android_host.c). Everything else binds within the library, so the
+ * title's assembly may address runtime data and guest functions PC-relative (adrp/add).
+ */
+{
+    global: JNI_OnLoad;
+    local: *;
+};

@@ -5,7 +5,8 @@
 //
 //   - Start: on the activity's first surface, nativeStart takes the window for the Vulkan GPU
 //     backend (ps4_vk_set_window, its files in <data dir>/gpu), sets the game and data directories
-//     (PS4_APP_DIR, PS4RECOMP_DATA_DIR) and runs the title's main() on a thread of its own.
+//     (PS4_APP_DIR, PS4RECOMP_DATA_DIR), gives the runtime the guest memory image stored in the
+//     APK and runs the title's main() on a thread of its own.
 //     stdout and stderr reach logcat through the runtime's log pipe (core/ps4_log.c). main() starts the guest and then calls ps4_host_run_main_loop, which parks
 //     that thread: the activity's UI thread is the event loop.
 //   - Settings (ps4_settings.h): the user's system languages come from the activity; the startup
@@ -14,6 +15,7 @@
 //   - Surface lost (the activity stops): the game quits as a quit the user asked for
 //     (ps4_host_quit_user waits for a save being written); progress since the last save is lost.
 
+#include <android/asset_manager_jni.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
@@ -60,6 +62,29 @@ void ps4_host_run_main_loop(void) {
     for (;;) pause();
 }
 
+// The title's guest memory image is the APK's asset guest_image.bin, stored uncompressed and page
+// aligned (scripts/build-android-apk.py): the runtime maps it from the APK (recomp_set_guest_image_fd).
+// A title without one (the host test) loads nothing.
+static void give_guest_image(JNIEnv *env, jobject activity) {
+    jclass cls = (*env)->GetObjectClass(env, activity);
+    jmethodID get_assets = (*env)->GetMethodID(env, cls, "getAssets", "()Landroid/content/res/AssetManager;");
+    jobject assets = (*env)->CallObjectMethod(env, activity, get_assets);
+    AAssetManager *mgr = AAssetManager_fromJava(env, assets);
+    AAsset *asset = mgr ? AAssetManager_open(mgr, "guest_image.bin", AASSET_MODE_UNKNOWN) : NULL;
+    if (asset) {
+        off64_t start = 0, length = 0;
+        int fd = AAsset_openFileDescriptor64(asset, &start, &length);
+        if (fd < 0) {
+            __android_log_print(ANDROID_LOG_FATAL, LOG_TAG, "guest_image.bin is compressed in the APK");
+            abort();
+        }
+        recomp_set_guest_image_fd(fd, (uint64_t)start, (uint64_t)length);
+        AAsset_close(asset);
+    }
+    (*env)->DeleteLocalRef(env, assets);
+    (*env)->DeleteLocalRef(env, cls);
+}
+
 static char *dup_jstring(JNIEnv *env, jstring s) {
     const char *c = (*env)->GetStringUTFChars(env, s, NULL);
     char *r = strdup(c ? c : "");
@@ -88,6 +113,8 @@ static void JNICALL native_start(JNIEnv *env, jclass cls, jobject activity, jobj
     ps4_vk_set_user_dir(gpu_dir);
     free(app);
     free(data);
+
+    give_guest_image(env, activity);
 
     g_locale_count = (*env)->GetArrayLength(env, locales);
     g_locales = calloc((size_t)g_locale_count + 1, sizeof(char *));

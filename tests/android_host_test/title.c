@@ -28,6 +28,12 @@
 #include "recomp_runtime.h"
 
 // What the emitter writes into each title's trampoline assembly; this title has no guest code.
+void recomp_enter_guest(GuestContext *ctx, uint64_t target_fn) {
+    (void)ctx;
+    (void)target_fn;
+    __builtin_trap();
+}
+
 void recomp_guest_setjmp(void) { __builtin_trap(); }
 void recomp_guest_do_longjmp(GuestContext *ctx, const GuestJmpRecord *rec, int val) {
     (void)ctx;

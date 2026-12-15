@@ -12,6 +12,10 @@ extern "C" {
 // Runtime initialization and memory layout
 GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image, size_t image_size, const char *prog_name);
 GuestContext *recomp_init_runtime_file(const char *image_filename, size_t requested_mem_sz, const char *prog_name);
+// A host whose guest memory image is not a file of its own (Android: an uncompressed entry of the
+// APK) gives it here before main(): recomp_init_runtime_file maps size bytes of fd at offset, which
+// must be a multiple of the page size, in place of the file it names. The runtime owns fd.
+void recomp_set_guest_image_fd(int fd, uint64_t offset, uint64_t size);
 void recomp_init_process_param(GuestContext *ctx, uint64_t proc_param_addr);
 // One module's PT_TLS block in the process's static TLS area, as the generator laid it out
 // (elfloader.TLSModule, FreeBSD rtld order, TLS variant II): module id's block is at

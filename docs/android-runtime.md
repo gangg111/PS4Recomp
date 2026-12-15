@@ -29,6 +29,7 @@ A syntax check passes on every source; compiling them found what it does not:
 | `modules/libSceJpegEnc/ps4_jpegenc.c` | stb_image_write not `static`: it is the program's one implementation, and the Vulkan presenter writes screenshots with `stbi_write_png_to_func` |
 | `kernel/threading/ps4_threading.c` | the guest's destructor iteration count renamed `ORBIS_PTHREAD_DESTRUCTOR_ITERATIONS`: bionic's `limits.h` defines `PTHREAD_DESTRUCTOR_ITERATIONS` |
 | `modules/libkernel/ps4_kernel_sys.c` | a `uint64_t` printed through `%llx` cast to `unsigned long long` (it is `unsigned long` on Linux) |
+| `core/recomp_runtime.c` | the default guest reservation is the largest the address space takes, from 2 TB down by halves (see below), mapped `MAP_NORESERVE`; the guest image can come from a file descriptor the host gives (`recomp_set_guest_image_fd`) |
 | `core/ps4_log.c` | an app's stdout and stderr are `/dev/null`: the drain thread of the log pipe writes the output to logcat (tag `ps4recomp`, one entry per line) instead of the original file, and `PS4_SYNC_LOG` is not honoured |
 
 The library builds without warnings.
@@ -127,7 +128,46 @@ A game is 21:9 only if it renders 21:9: its frame, projection and HUD. That is a
 game, not to the runtime; the host and the presenter show such a frame on the whole display.
 
 Not done: the host functions in the table above (system dialogs, IME, camera), pads (`scePad*`),
-the save data dialog; the emitter writes its trampoline assembly for Mach-O (`%S%` symbol prefix,
-`pkg/emitter/asm_trampoline.go`) and the CLI builds for macOS, so no game is built for Android yet;
-`recomp_init_runtime`'s default 2 TiB guest reservation does not fit Android's 39-bit address
-space (the test title asks for 1 GiB).
+the save data dialog.
+
+#### Building a recompiled title for Android
+
+    ps4-recomp build -target android-arm64 -ndk <ndk> -o <out> <game-dir | eboot.bin>
+
+needs cmake, ninja, Python 3 and javac (JDK 11 or newer) on PATH and the Android SDK (as for
+`scripts/build-android-apk.py`), and the source tree: the runtime is compiled from
+`pkg/runtime/android` with the third-party libraries in `3rdparty/android-arm64`. The CLI emits the
+game as for macOS (ELF assembly), writes `<out>/android/CMakeLists.txt`, a project of the game's
+sources in `ps4_add_android_title` with the runtime's project as a subdirectory, builds it with the
+NDK in `<out>/android/build` (the runtime is compiled once per output directory, then only what
+changed) and packages `<out>/<name>.apk` with the guest memory image `guest_image.bin`. The package
+is `org.ps4recomp.<TITLE_ID>` from `sce_sys/param.sfo`, else from the file name. `-compile=false`
+writes the CMake project only. `-run`, `-standalone` and `-asan` are macOS only.
+
+- Exports: the title library exports `JNI_OnLoad` only (`pkg/runtime/android/title.map`). The
+  game's assembly addresses runtime data and guest functions with `adrp`/`add`, which a shared
+  library allows only for symbols that bind within it.
+- Guest image: an asset of the APK, stored uncompressed and 16 KiB aligned (`apksigner
+  --alignment-preserved`; by default apksigner aligns every entry but the libraries to 4 bytes).
+  The host opens it with `AAsset_openFileDescriptor64` and gives the runtime the APK's file
+  descriptor and the image's offset (`recomp_set_guest_image_fd`), and the runtime maps it from
+  the APK as it maps the file on macOS: nothing is copied.
+- Guest reservation: the host mapping lies above every guest address, so a reservation of n bytes
+  needs addresses up to 2n. Android arm64 has a 39-bit (512 GiB) user address space (measured on
+  the Fold7: 4 KiB pages, stack at 0x7f..); a 256 GiB reservation is placed below guest address
+  256 GiB, a 128 GiB one at 0x2000000000. `recomp_init_runtime` without a size now takes the
+  largest reservation, from 2 TB down by halves, that lands above the guest addresses: 2 TB on
+  macOS as before, 128 GiB on the Fold7 (flexible memory below 32 GiB and memory pools from
+  64 GiB, as on macOS). `MAP_NORESERVE`: the reservation is address space, not memory.
+
+`tests/android_title_test/run.py` installs a title's APK, confirms the settings window and checks
+the log. hello_world.elf, on the Fold7: the guest image is mapped from the APK
+(`Loading guest memory image (1146880 bytes at offset 0x8d0000)`), the guest reservation is
+128 GiB at 0x2000000000, and the recompiled `_start` runs: it allocates guest memory and calls its
+imports in a loop every 2 seconds. Its line of text is not printed yet: the generated
+`guest_modules.c` defines every host shim the game imports as a weak fallback that reports
+`unimplemented host shim`, and the runtime, a static library here, supplies its implementation
+only for symbols still undefined, so `shim_write`, `shim_memcpy` and the others resolve to the
+fallbacks. On macOS the runtime's objects are linked one by one and the runtime's definitions win.
+The title must link the whole runtime (`--whole-archive`), as macOS does, which needs the 25 host
+functions the link check lists (see above).

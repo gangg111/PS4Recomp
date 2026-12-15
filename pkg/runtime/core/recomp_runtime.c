@@ -384,6 +384,14 @@ void recomp_install_crash_handler(void) {
   sigaction(SIGILL, &sa, NULL);
 }
 
+// The guest reservation is address space, not memory: pages are backed when touched. Linux would
+// otherwise count the whole reservation against its overcommit limit.
+#if defined(MAP_NORESERVE)
+#define GUEST_MAP_NORESERVE MAP_NORESERVE
+#else
+#define GUEST_MAP_NORESERVE 0
+#endif
+
 GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
                                   size_t image_size, const char *prog_name) {
   GuestContext *ctx = (GuestContext *)calloc(1, sizeof(GuestContext));
@@ -404,6 +412,10 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
     }
   }
 
+  // Without a size asked for, the largest reservation the host's address space takes, from 2 TB
+  // down by halves (to 64 GB, where the user memory pools begin): 2 TB on macOS, 128 GB with
+  // Android's 39-bit address space (a 256 GB one lands below guest address 256 GB).
+  bool fit_default = guest_mem_sz == 0;
   if (guest_mem_sz == 0) {
     // PS4 virtual address space:
     // System managed / flexible memory covers 0 - 32GB (0x800000000ULL).
@@ -424,8 +436,18 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
 
   // HLE modules tell host pointers from guest addresses by range ([mem_base, mem_base + size)
   // vs. [0, size)), so the host mapping must lie above every guest address.
-  uint8_t *mem = (uint8_t *)mmap((void *)(uintptr_t)guest_mem_sz, guest_mem_sz, PROT_READ | PROT_WRITE,
-                                 MAP_ANON | MAP_PRIVATE, -1, 0);
+  uint8_t *mem;
+  for (;;) {
+    mem = (uint8_t *)mmap((void *)(uintptr_t)guest_mem_sz, guest_mem_sz, PROT_READ | PROT_WRITE,
+                          MAP_ANON | MAP_PRIVATE | GUEST_MAP_NORESERVE, -1, 0);
+    bool below = mem != MAP_FAILED && (uintptr_t)mem < guest_mem_sz;
+    if (!fit_default || (mem != MAP_FAILED && !below) || guest_mem_sz / 2 < 0x1000000000ULL ||
+        guest_mem_sz / 2 < image_size + 0x20000ULL) {
+      break;
+    }
+    if (below) munmap(mem, guest_mem_sz);
+    guest_mem_sz /= 2;
+  }
   if (mem == MAP_FAILED) {
     perror("mmap guest memory");
     free(ctx);
@@ -613,9 +635,48 @@ static void start_watch(GuestContext *ctx) {
   fprintf(stderr, "[watch] watching guest 0x%llx len %zu\n", (unsigned long long)addr, len);
 }
 
+static int g_image_fd = -1;
+static uint64_t g_image_offset, g_image_size;
+
+void recomp_set_guest_image_fd(int fd, uint64_t offset, uint64_t size) {
+  g_image_fd = fd;
+  g_image_offset = offset;
+  g_image_size = size;
+}
+
+static void guest_image_post_load(GuestContext *ctx);
+
+// The image given by recomp_set_guest_image_fd, mapped as the file is in recomp_init_runtime_file.
+static GuestContext *init_runtime_image_fd(size_t requested_mem_sz, const char *prog_name) {
+  long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0 || g_image_offset % (uint64_t)page != 0) {
+    fprintf(stderr, "[ps4-recomp] guest image at offset 0x%llx of its file is not page aligned\n",
+            (unsigned long long)g_image_offset);
+    return NULL;
+  }
+  GuestContext *ctx = recomp_init_runtime(requested_mem_sz, NULL, (size_t)g_image_size, prog_name);
+  if (!ctx) return NULL;
+  printf("[ps4-recomp] Loading guest memory image (%llu bytes at offset 0x%llx), allocated "
+         "dynamic address space (%.1f MB)\n",
+         (unsigned long long)g_image_size, (unsigned long long)g_image_offset,
+         (double)ctx->mem_size / (1024.0 * 1024.0));
+  if (g_image_size > 0 && mmap(ctx->mem_base, (size_t)g_image_size, PROT_READ | PROT_WRITE,
+                               MAP_FIXED | MAP_PRIVATE, g_image_fd, (off_t)g_image_offset) == MAP_FAILED) {
+    fprintf(stderr, "[ps4-recomp] Failed to map the guest image: %s\n", strerror(errno));
+    return NULL;
+  }
+  close(g_image_fd);
+  g_image_fd = -1;
+  guest_image_post_load(ctx);
+  return ctx;
+}
+
 GuestContext *recomp_init_runtime_file(const char *image_filename,
                                        size_t requested_mem_sz,
                                        const char *prog_name) {
+  if (g_image_fd >= 0) {
+    return init_runtime_image_fd(requested_mem_sz, prog_name);
+  }
   char path[1024] = {0};
   FILE *fp = NULL;
 
@@ -700,7 +761,12 @@ GuestContext *recomp_init_runtime_file(const char *image_filename,
     }
   }
   fclose(fp);
+  guest_image_post_load(ctx);
+  return ctx;
+}
 
+// What follows loading the guest image, from a file or from the host's fd.
+static void guest_image_post_load(GuestContext *ctx) {
   // PS4_NULL_GUARD=1 makes guest [0, 0x10000) inaccessible, so NULL dereferences fault.
   // Off by default: the C build read zeros there and the acceptance bar is "no worse than
   // the C build"; the eboot's first segment also starts at guest address 0 in some games.
@@ -751,7 +817,6 @@ GuestContext *recomp_init_runtime_file(const char *image_filename,
   pthread_mutex_unlock(&g_unresolved_mutex);
 
   start_watch(ctx);
-  return ctx;
 }
 
 void recomp_init_process_param(GuestContext *ctx, uint64_t proc_param_addr) {

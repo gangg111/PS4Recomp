@@ -20,9 +20,15 @@ func TestTargetFlag(t *testing.T) {
 	if d, err := targetDialect(cfg.Target); err != nil || d != asmdialect.ELF {
 		t.Fatalf("android-arm64 dialect %v, %v; want elf", d, err)
 	}
-	// Building for Android does not exist yet: asking for it fails instead of building for the host.
-	if _, err := ParseArgs([]string{"eboot.bin", "-target", "android-arm64"}); err == nil {
-		t.Error("-target android-arm64 with -compile accepted")
+	cfg, err = ParseArgs([]string{"eboot.bin", "-target", "android-arm64", "-ndk", "/ndk"})
+	if err != nil || !cfg.Compile || cfg.NDK != "/ndk" {
+		t.Fatalf("-target android-arm64 -ndk /ndk: %v, %v", cfg, err)
+	}
+	// What only the macOS build does is refused instead of being ignored.
+	for _, f := range []string{"-run", "-standalone", "-asan"} {
+		if _, err := ParseArgs([]string{"eboot.bin", "-target", "android-arm64", f}); err == nil {
+			t.Errorf("-target android-arm64 %s accepted", f)
+		}
 	}
 	if _, err := ParseArgs([]string{"eboot.bin", "-target", "windows-x64", "-compile=false"}); err == nil {
 		t.Error("unknown -target accepted")

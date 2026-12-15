@@ -57,6 +57,8 @@ type Config struct {
 	// Target is the platform the recompiled program runs on: macos-arm64 (Mach-O, the
 	// default) or android-arm64 (ELF).
 	Target string
+	// NDK is the Android NDK of an android-arm64 build (default: ANDROID_NDK_HOME, ANDROID_NDK_ROOT).
+	NDK string
 	// JSON emits progress as JSON lines on stdout; the human log goes to stderr.
 	JSON bool
 	// PatchFile is a shadPS4-format patch XML; Patches are the names of its sets to apply to
@@ -106,7 +108,8 @@ Options:
       -json               Emit progress as JSON lines on stdout (the log goes to stderr)
       -tso                x86 memory ordering: acquire/release for non-stack guest memory (default: true)
       -target <platform>  Platform of the recompiled program: macos-arm64 or android-arm64
-                          (default: "macos-arm64"); android-arm64 emits ELF assembly and needs -compile=false
+                          (default: "macos-arm64"); android-arm64 builds an APK with the Android NDK
+      -ndk <dir>          Android NDK for android-arm64 (default: ANDROID_NDK_HOME, ANDROID_NDK_ROOT)
       -patches <xml>      shadPS4-format patch XML to apply to the executable before analysis
       -patch <name>       Name of a patch set in -patches to apply (repeatable)
   -h, -help               Show this help message
@@ -126,6 +129,7 @@ func normalizeArgs(args []string) ([]string, []string) {
 		"-patches": true, "--patches": true,
 		"-patch": true, "--patch": true,
 		"-target": true, "--target": true,
+		"-ndk": true, "--ndk": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -191,6 +195,7 @@ func ParseArgs(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.Debug, "g", false, "Compile with debug symbols (short)")
 	fs.BoolVar(&cfg.TSO, "tso", cfg.TSO, "x86 memory ordering: acquire/release for non-stack guest memory")
 	fs.StringVar(&cfg.Target, "target", cfg.Target, "Platform of the recompiled program: macos-arm64 or android-arm64")
+	fs.StringVar(&cfg.NDK, "ndk", "", "Android NDK for -target android-arm64")
 	fs.BoolVar(&cfg.JSON, "json", false, "Emit progress as JSON lines on stdout")
 	fs.StringVar(&cfg.PatchFile, "patches", "", "shadPS4-format patch XML applied before analysis")
 	fs.Var((*stringList)(&cfg.Patches), "patch", "Name of a patch set to apply (repeatable)")
@@ -249,8 +254,8 @@ func ParseArgs(args []string) (*Config, error) {
 	if _, err := targetDialect(cfg.Target); err != nil {
 		return nil, err
 	}
-	if cfg.Target == targetAndroid && (cfg.Compile || cfg.Run || cfg.CopyResources) {
-		return nil, fmt.Errorf("-target %s emits the sources only: building them for Android is not implemented yet, pass -compile=false (and no -run or -standalone)", targetAndroid)
+	if cfg.Target == targetAndroid && (cfg.Run || cfg.CopyResources || cfg.Asan) {
+		return nil, fmt.Errorf("-target %s builds an APK: -run, -standalone and -asan are macOS only", targetAndroid)
 	}
 
 	// Auto-detect AppDir (directory containing game files/assets if omitted)
@@ -623,6 +628,7 @@ func Execute(args []string) (err error) {
 		}
 	}
 
+	gameFiles := slices.Clone(cFiles)
 	cFiles = append(cFiles, runtimeCFiles...)
 	tso := "on (acquire/release for non-stack guest memory)"
 	if !cfg.TSO {
@@ -644,6 +650,39 @@ func Execute(args []string) (err error) {
 	// Step 4: Compile with Clang
 	targetBin := filepath.Join(cfg.OutDir, "ps4_app")
 	appBundle := ""
+	appName := strings.TrimSuffix(filepath.Base(cfg.ElfPath), filepath.Ext(cfg.ElfPath))
+	if appName == "" || appName == "." {
+		appName = "ps4_app"
+	}
+	if cfg.Target == targetAndroid {
+		tools, err := findAndroidTools(cfg.NDK)
+		if err != nil {
+			return err
+		}
+		if !cfg.Compile {
+			logln("[ps4-recomp] [4/4] Compilation skipped (--compile=false). Writing the Android CMake project...")
+			dir, err := writeAndroidProject(tools, cfg.OutDir, gameFiles, cfg.OptLevel, cfg.Debug)
+			if err != nil {
+				return fmt.Errorf("failed to write the Android project: %w", err)
+			}
+			logf("             Wrote %s\n", filepath.Join(dir, "CMakeLists.txt"))
+			return finishBuild(ctx, ev, cfg, "", "", patches.Names())
+		}
+		stepStart = time.Now()
+		ev.Progress("compile", 0, 1, "files", "compiling")
+		logf("[ps4-recomp] [4/4] Building the Android title with the NDK (-O%s, %d workers)...\n", cfg.OptLevel, cfg.Jobs)
+		apk, err := buildAndroid(ctx, cfg, tools, gameFiles, appName, func(done, total int64) {
+			ev.Progress("compile", done, total, "files", "compiling")
+		})
+		if err != nil {
+			return err
+		}
+		logf("             APK: %s | Time: %v\n", apk, time.Since(stepStart).Round(time.Millisecond))
+		if ctx.Err() != nil {
+			return errBuildCancelled
+		}
+		return finishBuild(ctx, ev, cfg, "", apk, patches.Names())
+	}
 	if cfg.Compile {
 		stepStart = time.Now()
 		ev.Progress("compile", 0, int64(len(cFiles)), "files", "compiling")
@@ -661,10 +700,6 @@ func Execute(args []string) (err error) {
 		logf("             Compiled binary: %s | Time: %v\n",
 			targetBin, time.Since(stepStart).Round(time.Millisecond))
 
-		appName := strings.TrimSuffix(filepath.Base(cfg.ElfPath), filepath.Ext(cfg.ElfPath))
-		if appName == "" || appName == "." {
-			appName = "ps4_app"
-		}
 		if runtime.GOOS == "darwin" {
 			bundleDir, err := packageAppBundle(cfg, appName, targetBin)
 			if err != nil {

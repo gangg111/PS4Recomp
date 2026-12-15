@@ -20,62 +20,27 @@ so the first launch shows the startup settings window. The checks:
 """
 
 import io
+import os
 import re
-import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
 
 from PIL import Image
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from android_adb import adb, check, failures, finish, install_clean, log, require_awake, wait_log  # noqa: E402
+from android_adb import find_node as find_node_of, pid as pid_of  # noqa: E402
+
 PKG = "org.ps4recomp.hosttest"
 ACTIVITY = PKG + "/org.ps4recomp.host.GameActivity"
-failures = []
-
-
-def adb(*args, check=True, binary=False):
-    r = subprocess.run(["adb", *args], capture_output=True, check=False)
-    if check and r.returncode != 0:
-        sys.exit(f"adb {' '.join(args)} failed: {r.stderr.decode(errors='replace')}")
-    return r.stdout if binary else r.stdout.decode(errors="replace")
-
-
-def check(ok, what):
-    print(("PASS " if ok else "FAIL ") + what, flush=True)
-    if not ok:
-        failures.append(what)
-
-
-def log():
-    return adb("logcat", "-d", "-s", "ps4recomp:*")
-
-
-def wait_log(pattern, timeout=20.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        m = re.search(pattern, log())
-        if m:
-            return m
-        time.sleep(0.25)
-    return None
 
 
 def find_node(resource_id, timeout=15.0):
-    end = time.time() + timeout
-    while time.time() < end:
-        adb("shell", "uiautomator", "dump", "/data/local/tmp/ps4_ui.xml", check=False)
-        xml = adb("shell", "cat", "/data/local/tmp/ps4_ui.xml", check=False)
-        if "<hierarchy" in xml:
-            for node in ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node"):
-                if node.get("resource-id") == resource_id and node.get("package") == PKG:
-                    x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
-                    return (x0 + x1) // 2, (y0 + y1) // 2
-        time.sleep(0.5)
-    return None
+    return find_node_of(PKG, resource_id, timeout)
 
 
 def pid():
-    return adb("shell", "pidof", PKG, check=False).strip()
+    return pid_of(PKG)
 
 
 def screenshot():
@@ -117,12 +82,8 @@ def frame_ok(img, swapped=False, size=(1280, 720)):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    if "mWakefulness=Awake" not in adb("shell", "dumpsys", "power") or \
-            "isKeyguardShowing=true" in adb("shell", "dumpsys", "window"):
-        sys.exit("the device must be awake and unlocked")
-    print(adb("install", "-r", sys.argv[1]).strip().splitlines()[-1])
-    adb("shell", "am", "force-stop", PKG)
-    adb("shell", "pm", "clear", PKG)
+    require_awake()
+    install_clean(sys.argv[1], PKG)
 
     # 1. First launch: the settings window.
     adb("logcat", "-c")
@@ -180,8 +141,7 @@ def main():
         time.sleep(0.25)
     check(not pid(), "the process has ended")
 
-    print("FAIL" if failures else "PASS", f"({len(failures)} failed)" if failures else "")
-    sys.exit(1 if failures else 0)
+    finish()
 
 
 if __name__ == "__main__":

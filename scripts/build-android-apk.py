@@ -7,7 +7,9 @@ d8, aapt2, zipalign and apksigner. No Gradle.
     build-android-apk.py --lib <libps4title.so> --package org.example.game --label "Game" --out game.apk
 
 The library is stored uncompressed and 16 KiB aligned (zipalign -P 16), so Android maps it from
-the APK. The APK is signed with the given keystore, by default the Android debug keystore
+the APK. A recompiled game's guest memory image (--guest-image, its guest_image.bin) becomes the
+asset guest_image.bin, also stored uncompressed and 16 KiB aligned: the runtime maps it from the
+APK (pkg/runtime/android/host/ps4_android_host.c). The APK is signed with the given keystore, by default the Android debug keystore
 (~/.android/debug.keystore): a test build, not a release.
 """
 
@@ -58,6 +60,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lib", required=True, help="the title's shared library")
     ap.add_argument("--package", required=True, help="Android package name")
+    ap.add_argument("--guest-image", help="the title's guest memory image (guest_image.bin)")
     ap.add_argument("--label", required=True, help="application name")
     ap.add_argument("--out", required=True, help="APK to write")
     ap.add_argument("--version-code", default="1")
@@ -106,15 +109,20 @@ def main():
         with zipfile.ZipFile(unaligned, "a") as z:
             z.write(dex / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
             z.write(lib, "lib/arm64-v8a/libps4title.so", compress_type=zipfile.ZIP_STORED)
+            if a.guest_image:
+                z.write(a.guest_image, "assets/guest_image.bin", compress_type=zipfile.ZIP_STORED)
 
         aligned = tmp / "aligned.apk"
-        run([tool(build_tools, "zipalign"), "-f", "-P", "16", "4", unaligned, aligned])
-        run([tool(build_tools, "zipalign"), "-c", "-P", "16", "4", aligned])
+        # Every uncompressed entry 16 KiB aligned: the guest image is mapped at its offset, which
+        # must be a multiple of the page size (4 or 16 KiB).
+        run([tool(build_tools, "zipalign"), "-f", "-P", "16", "16384", unaligned, aligned])
         out = Path(a.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        run([tool(build_tools, "apksigner"), "sign", "--ks", a.keystore, "--ks-pass", a.ks_pass,
-             "--ks-key-alias", a.ks_alias, "--out", out, aligned])
+        # apksigner otherwise aligns every entry but the libraries to 4 bytes again.
+        run([tool(build_tools, "apksigner"), "sign", "--alignment-preserved", "--ks", a.keystore,
+             "--ks-pass", a.ks_pass, "--ks-key-alias", a.ks_alias, "--out", out, aligned])
         run([tool(build_tools, "apksigner"), "verify", out])
+        run([tool(build_tools, "zipalign"), "-c", "-P", "16", "16384", out])
     print(f"wrote {out}")
 
 

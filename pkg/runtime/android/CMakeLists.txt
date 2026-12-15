@@ -33,11 +33,15 @@ target_include_directories(ps4_runtime PUBLIC ${RT}/core ${RT}/kernel ${RT}/modu
                            ${REPO}/3rdparty/minimp3)
 target_include_directories(ps4_runtime SYSTEM PRIVATE ${A64}/include ${A64}/include/freetype2)
 target_compile_definitions(ps4_runtime PRIVATE _GNU_SOURCE)
-# As the CLI compiles the runtime (pkg/cli/cli.go): no fused multiply-add in runtime float code.
+# Titles are emitted as ARM64 assembly: guest code is entered through the title's trampoline
+# (recomp_enter_guest, recomp_context.h), as the CLI compiles the runtime with the game on macOS.
+target_compile_definitions(ps4_runtime PUBLIC RECOMP_ARM64_ASM=1)
 # The target floor is the oldest SoC supported, Snapdragon 8 Gen 2 (ARMv9.0-A, which includes
 # ARMv8.5-A, with the AES and SHA2 instructions), as -mcpu=apple-m1 is on macOS: PCLMULQDQ
-# (recomp_pclmulqdq) needs PMULL from AES.
-target_compile_options(ps4_runtime PRIVATE -march=armv8.5-a+aes+sha2 -ffp-contract=off -Wno-parentheses-equality
+# (recomp_pclmulqdq) needs PMULL from AES, a title's TSO loads LDAPR (RCpc, ARMv8.3-A).
+set(PS4_ANDROID_MARCH -march=armv8.5-a+aes+sha2 CACHE INTERNAL "")
+# As the CLI compiles the runtime (pkg/cli/cli.go): no fused multiply-add in runtime float code.
+target_compile_options(ps4_runtime PRIVATE ${PS4_ANDROID_MARCH} -ffp-contract=off -Wno-parentheses-equality
                        $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
 target_link_libraries(ps4_runtime PUBLIC ps4_vk_video ps4_rt_atrac9
     ${A64}/lib/libavformat.a ${A64}/lib/libavcodec.a ${A64}/lib/libswscale.a
@@ -53,14 +57,18 @@ target_link_libraries(ps4_android_host PRIVATE ps4_runtime)
 target_include_directories(ps4_android_host PRIVATE ${RT}/vulkan)
 target_compile_options(ps4_android_host PRIVATE -Wall -Wextra -Werror)
 
+set(PS4_ANDROID_TITLE_MAP ${CMAKE_CURRENT_SOURCE_DIR}/title.map CACHE INTERNAL "")
 # ps4_add_android_title(<target> <sources...>): a title's shared library, libps4title.so, which
 # scripts/build-android-apk.py packages with the host activity.
 function(ps4_add_android_title target)
     add_library(${target} SHARED ${ARGN} $<TARGET_OBJECTS:ps4_android_host>)
     set_target_properties(${target} PROPERTIES OUTPUT_NAME ps4title)
     target_link_libraries(${target} PRIVATE ps4_runtime)
+    target_compile_options(${target} PRIVATE ${PS4_ANDROID_MARCH})
     # 16 KiB pages: Android 15 devices may use them, and the library is mapped from the APK.
-    target_link_options(${target} PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384)
+    target_link_options(${target} PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384
+                        -Wl,--version-script=${PS4_ANDROID_TITLE_MAP})
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${PS4_ANDROID_TITLE_MAP})
 endfunction()
 
 option(PS4_ANDROID_HOST_TEST "Build the Android host test title" OFF)
