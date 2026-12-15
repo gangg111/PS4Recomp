@@ -14,6 +14,14 @@
 //           offset (also inside the mapping) and memory type, flexible memory is committed;
 //           an unmapped address is EACCES, or with flags bit 0 the next mapping; the info is
 //           the 72-byte SceKernelVirtualQueryInfo with the name at 0x21.
+//  flexible flexible memory has physical pages: ps4_guest_backing gives a host view of the same
+//           memory, which a write-protected guest page does not affect; unmapping (also part of
+//           a mapping) gives the pages back, and memory mapped again reads zeros.
+//  pool     pool commits take the pool's physical pages (ENOMEM without enough, nothing left
+//           behind), possibly in several pieces; decommit returns them as they were; neighbouring
+//           commits merge into one host mapping (Linux); released pool memory leaves the pool.
+//  direct   two guest mappings of the same direct memory share one host view.
+//  negative expects memory mapped again to keep its old contents, and must fail.
 
 #include "ps4_direct_mem.h"
 #include <pthread.h>
@@ -21,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #define CHECK(c)                                                                  \
     do {                                                                          \
@@ -139,6 +148,132 @@ static void test_release(void) {
     CHECK(alloc_dmem(MB(4) - KB(64), KB(64)) == KB(64));
 }
 
+static uint8_t *backing(uint64_t va, uint64_t len, uint64_t *n) {
+    uint8_t *host = NULL;
+    *n = ps4_guest_backing(va, len, &host);
+    return host;
+}
+
+static uint64_t map_flex(uint64_t len) {
+    void *va = NULL;
+    CHECK(sceKernelMapNamedFlexibleMemory(g_ctx, &va, len, 3, 0, "flex") == 0);
+    return (uint64_t)va;
+}
+
+static void test_flexible(bool negative) {
+    const uint64_t va = map_flex(KB(64));
+    uint8_t *g = g_ctx->mem_base + va;
+    uint64_t n = 0;
+    uint8_t *h = backing(va + KB(4), KB(64), &n);
+    CHECK(h && n == KB(60));
+    g[KB(4)] = 0x42;
+    CHECK(h[0] == 0x42);
+    h[1] = 0x43;
+    CHECK(g[KB(4) + 1] == 0x43);
+    // A write-protected guest page: the host view writes it without a fault.
+    const long page = sysconf(_SC_PAGESIZE);
+    CHECK(mprotect(g + KB(16), (size_t)page, PROT_READ) == 0);
+    uint8_t *h16 = backing(va + KB(16), 8, &n);
+    CHECK(n == 8);
+    h16[3] = 0x77;
+    CHECK(g[KB(16) + 3] == 0x77);
+    CHECK(mprotect(g + KB(16), (size_t)page, PROT_READ | PROT_WRITE) == 0);
+    memset(g, 0x5a, KB(64));
+
+    // Unmapped: no backing; mapped again (first fit gives the same pages): zeros in both views.
+    CHECK(recomp_vm_free(g_ctx, va, KB(64)) == 0);
+    CHECK(backing(va, KB(64), &n) == NULL || n == 0);
+    const uint64_t va2 = map_flex(KB(64));
+    uint8_t *h2 = backing(va2, KB(64), &n);
+    CHECK(n == KB(64));
+    bool zero = true;
+    for (uint64_t i = 0; i < KB(64); i++) zero = zero && h2[i] == 0 && g_ctx->mem_base[va2 + i] == 0;
+    CHECK(zero != negative);
+
+    // Unmapping the middle of a mapping frees only the middle.
+    const uint64_t va3 = map_flex(KB(48));
+    memset(g_ctx->mem_base + va3, 0x31, KB(48));
+    CHECK(recomp_vm_free(g_ctx, va3 + KB(16), KB(16)) == 0);
+    CHECK(backing(va3, KB(48), &n) && n == KB(16));
+    CHECK(backing(va3 + KB(16), KB(16), &n) == NULL || n == 0);
+    uint8_t *tail = backing(va3 + KB(32), KB(16), &n);
+    CHECK(tail && n == KB(16) && tail[0] == 0x31 && tail[KB(16) - 1] == 0x31);
+}
+
+static int count_backing_maps(void) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return -1;
+    char line[512];
+    int c = 0;
+    while (fgets(line, sizeof line, f)) c += strstr(line, "ps4-phys") != NULL;
+    fclose(f);
+    return c;
+}
+
+static void test_pool(void) {
+    void *res = NULL;
+    CHECK(sceKernelMemoryPoolReserve(g_ctx, NULL, MB(4), MB(2), 0, &res) == 0);
+    const uint64_t pv = (uint64_t)res;
+    uint64_t n = 0;
+    // Nothing in the pool yet.
+    CHECK((uint32_t)sceKernelMemoryPoolCommit(g_ctx, res, KB(64), 0, 3, 0) == 0x8002000c);
+
+    off_t p1 = -1, p2 = -1;
+    CHECK(sceKernelMemoryPoolExpand(g_ctx, 0, 0x150000000LL, KB(128), KB(64), &p1) == 0);
+    const uint64_t gap = alloc_dmem(KB(64), KB(64)); // keeps the next pool range apart
+    CHECK(gap == (uint64_t)p1 + KB(128));
+    CHECK(sceKernelMemoryPoolExpand(g_ctx, 0, 0x150000000LL, KB(128), KB(64), &p2) == 0);
+    CHECK((uint64_t)p2 == gap + KB(64));
+
+    // Too much: ENOMEM and nothing left mapped.
+    CHECK((uint32_t)sceKernelMemoryPoolCommit(g_ctx, res, KB(320), 0, 3, 0) == 0x8002000c);
+    CHECK(backing(pv, KB(320), &n) == NULL || n == 0);
+
+    // A commit over both ranges: two physical pieces.
+    CHECK(sceKernelMemoryPoolCommit(g_ctx, res, KB(192), 0, 3, 0) == 0);
+    uint8_t *a = backing(pv, KB(192), &n);
+    CHECK(a && n == KB(128));
+    uint8_t *b = backing(pv + KB(128), KB(64), &n);
+    CHECK(b && n == KB(64) && b == a + KB(192)); // p2 lies 192 KiB above p1 in the view
+    memset(g_ctx->mem_base + pv, 0x66, KB(192));
+    CHECK(a[KB(127)] == 0x66 && b[KB(63)] == 0x66);
+
+    // Decommit returns the pages unchanged; the next commit gets them back.
+    CHECK(sceKernelMemoryPoolDecommit(g_ctx, res, KB(192), 0) == 0);
+    CHECK(backing(pv, KB(192), &n) == NULL || n == 0);
+    CHECK(sceKernelMemoryPoolCommit(g_ctx, (void *)(pv + MB(1)), KB(64), 0, 3, 0) == 0);
+    uint8_t *c = backing(pv + MB(1), KB(64), &n);
+    CHECK(c == a && n == KB(64) && c[0] == 0x66);
+    CHECK(sceKernelMemoryPoolDecommit(g_ctx, (void *)(pv + MB(1)), KB(64), 0) == 0);
+
+#if defined(__linux__)
+    // Sixteen 16 KiB commits next to each other: pieces that follow in the pool and in the guest
+    // merge into one host mapping, so a pool does not use a mapping per commit.
+    const int before = count_backing_maps();
+    for (int i = 0; i < 16; i++) CHECK(sceKernelMemoryPoolCommit(g_ctx, (void *)(pv + MB(2) + KB(16) * i), KB(16), 0, 3, 0) == 0);
+    const int after = count_backing_maps();
+    printf("backing mappings: %d before, %d after 16 commits\n", before, after);
+    CHECK(before >= 0 && after - before <= 2);
+    CHECK(sceKernelMemoryPoolDecommit(g_ctx, (void *)(pv + MB(2)), KB(256), 0) == 0);
+#endif
+
+    // Released pool memory leaves the pool: only the second range is left.
+    CHECK(sceKernelReleaseDirectMemory(g_ctx, p1, KB(128)) == 0);
+    CHECK((uint32_t)sceKernelMemoryPoolCommit(g_ctx, res, KB(192), 0, 3, 0) == 0x8002000c);
+    CHECK(sceKernelMemoryPoolCommit(g_ctx, res, KB(128), 0, 3, 0) == 0);
+    CHECK(backing(pv, KB(128), &n) == b && n == KB(128));
+}
+
+static void test_direct(void) {
+    const uint64_t phys = alloc_dmem(KB(64), KB(64));
+    const uint64_t va1 = map_dmem(phys, KB(64)), va2 = map_dmem(phys, KB(64));
+    uint64_t n1 = 0, n2 = 0;
+    uint8_t *h1 = backing(va1 + KB(8), KB(8), &n1), *h2 = backing(va2 + KB(8), KB(8), &n2);
+    CHECK(h1 && h1 == h2 && n1 == KB(8) && n2 == KB(8));
+    g_ctx->mem_base[va1 + KB(8)] = 9;
+    CHECK(h1[0] == 9 && g_ctx->mem_base[va2 + KB(8)] == 9);
+}
+
 static void test_query(void) {
     OrbisKernelVirtualQueryInfo q;
     CHECK(sizeof(q) == 72);
@@ -183,6 +318,14 @@ int main(int argc, char **argv) {
         test_release();
     } else if (strcmp(argv[1], "query") == 0) {
         test_query();
+    } else if (strcmp(argv[1], "flexible") == 0) {
+        test_flexible(false);
+    } else if (strcmp(argv[1], "pool") == 0) {
+        test_pool();
+    } else if (strcmp(argv[1], "direct") == 0) {
+        test_direct();
+    } else if (strcmp(argv[1], "negative") == 0) {
+        test_flexible(true);
     } else {
         return 2;
     }

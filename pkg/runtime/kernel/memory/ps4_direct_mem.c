@@ -36,20 +36,209 @@ static pthread_mutex_t g_direct_mutex = PTHREAD_MUTEX_INITIALIZER;
 // pages can be mapped at several guest addresses, unmapped and re-mapped elsewhere
 // with their contents intact (Naughty Dog's memory linearizer relies on this).
 // ---------------------------------------------------------------------------------
+// Flexible memory and committed pool memory have physical pages too, so that every guest page the
+// GPU can use has a host view the guest view's protection does not affect (ps4_guest_backing):
+// flexible memory from its own region of the backing (PS4_PHYS_FLEXIBLE_BASE), freed when it is
+// unmapped; pool commits from the direct memory sceKernelMemoryPoolExpand gave the pool, returned
+// to the pool on decommit, as shadPS4's MemoryManager::PoolCommit and PoolDecommit.
+enum { DM_DIRECT, DM_FLEXIBLE, DM_POOL };
+
 typedef struct DirectMapping {
     uint64_t vaddr;
     uint64_t size;
     uint64_t phys;
+    int kind; // DM_*
     struct DirectMapping *next;
 } DirectMapping;
 
 static DirectMapping *g_dmaps = NULL; // protected by g_direct_mutex
+// Free and used physical ranges of flexible memory, and the pool's: the ranges
+// sceKernelMemoryPoolExpand added, free or committed. Same block lists as g_direct_blocks, under
+// g_direct_mutex.
+static DirectMemBlock *g_flex_blocks = NULL;
+static DirectMemBlock *g_pool_blocks = NULL;
 #if defined(__APPLE__)
 static uint8_t *g_phys_base = NULL;
 #else
 static int g_phys_fd = -1;
 #endif
 static size_t g_phys_size = 0;
+// The host view of the whole backing: on macOS the region itself, on Linux a second shared mapping
+// of the memory file. Nothing ever protects it.
+static uint8_t *g_phys_view = NULL;
+
+// ---- Physical block lists (g_direct_blocks, g_flex_blocks, g_pool_blocks). Blocks are kept in
+// address order; a list may have gaps (the pool's). Callers hold g_direct_mutex.
+
+// Splits the block holding phys at phys, so that a block starts there. False when out of memory.
+static bool blk_split_at(DirectMemBlock **head, off_t phys) {
+    for (DirectMemBlock *b = *head; b; b = b->next) {
+        if (phys <= b->phys_offset || phys >= b->phys_offset + (off_t)b->size) continue;
+        DirectMemBlock *tail = (DirectMemBlock *)calloc(1, sizeof(*tail));
+        if (!tail) return false;
+        *tail = *b;
+        tail->phys_offset = phys;
+        tail->size = b->size - (size_t)(phys - b->phys_offset);
+        tail->prev = b;
+        if (b->next) b->next->prev = tail;
+        b->next = tail;
+        b->size -= tail->size;
+        return true;
+    }
+    return true;
+}
+
+// Merges neighbouring free blocks that touch.
+static void blk_coalesce(DirectMemBlock **head) {
+    for (DirectMemBlock *b = *head; b && b->next;) {
+        DirectMemBlock *next = b->next;
+        if (b->is_free && next->is_free && b->phys_offset + (off_t)b->size == next->phys_offset) {
+            b->size += next->size;
+            b->next = next->next;
+            if (next->next) next->next->prev = b;
+            free(next);
+        } else {
+            b = next;
+        }
+    }
+}
+
+// First fit of `len` bytes aligned to `align` (a power of two) inside [from, to). The block is
+// returned allocated; NULL when nothing fits or memory for the split is unavailable.
+static DirectMemBlock *blk_alloc(DirectMemBlock **head, size_t from_, size_t to, size_t len, size_t align) {
+    DirectMemBlock *best = NULL;
+    size_t alloc_start = 0;
+    for (DirectMemBlock *curr = *head; curr; curr = curr->next) {
+        if (!curr->is_free) continue;
+        const size_t block_start = (size_t)curr->phys_offset, block_end = block_start + curr->size;
+        const size_t from = block_start > from_ ? block_start : from_;
+        const size_t start = (from + align - 1) & ~(align - 1);
+        if (start < from || start + len > block_end) continue;
+        if (start + len > to) break; // blocks are in address order
+        best = curr;
+        alloc_start = start;
+        break;
+    }
+    if (!best) return NULL;
+    // Bookkeeping for the split: a leading free block and a trailing one, made before any change.
+    const size_t front_pad = alloc_start - (size_t)best->phys_offset;
+    DirectMemBlock *pad_block = front_pad ? (DirectMemBlock *)calloc(1, sizeof(DirectMemBlock)) : NULL;
+    DirectMemBlock *tail = best->size - front_pad > len ? (DirectMemBlock *)calloc(1, sizeof(DirectMemBlock)) : NULL;
+    if ((front_pad && !pad_block) || (best->size - front_pad > len && !tail)) {
+        free(pad_block);
+        free(tail);
+        return NULL;
+    }
+    if (pad_block) {
+        pad_block->phys_offset = best->phys_offset;
+        pad_block->size = front_pad;
+        pad_block->is_free = 1;
+        pad_block->prev = best->prev;
+        pad_block->next = best;
+        if (best->prev) best->prev->next = pad_block;
+        else *head = pad_block;
+        best->prev = pad_block;
+        best->phys_offset = (off_t)alloc_start;
+        best->size -= front_pad;
+    }
+    if (tail) {
+        tail->phys_offset = best->phys_offset + (off_t)len;
+        tail->size = best->size - len;
+        tail->is_free = 1;
+        tail->prev = best;
+        tail->next = best->next;
+        if (best->next) best->next->prev = tail;
+        best->next = tail;
+        best->size = len;
+    }
+    best->is_free = 0;
+    return best;
+}
+
+// Allocates from the first free block as much of `max_len` as it holds (16 KiB pages), for
+// commits that may take several physical pieces. NULL when the list has nothing free.
+static DirectMemBlock *blk_alloc_upto(DirectMemBlock **head, size_t max_len) {
+    for (DirectMemBlock *b = *head; b; b = b->next) {
+        if (!b->is_free || b->size < 16384) continue;
+        size_t take = b->size < max_len ? b->size : max_len;
+        take &= ~(size_t)0x3fff;
+        return blk_alloc(head, (size_t)b->phys_offset, (size_t)b->phys_offset + take, take, 16384);
+    }
+    return NULL;
+}
+
+// Marks the allocated parts of [start, end) free. False when out of memory.
+static bool blk_free_range(DirectMemBlock **head, off_t start, off_t end) {
+    if (!blk_split_at(head, start) || !blk_split_at(head, end)) return false;
+    for (DirectMemBlock *b = *head; b; b = b->next) {
+        if (b->phys_offset >= start && b->phys_offset < end) {
+            b->is_free = 1;
+            b->mapped_guest_vaddr = 0;
+        }
+    }
+    blk_coalesce(head);
+    return true;
+}
+
+// Adds [start, start + len) as a free block. False when out of memory.
+static bool blk_insert_free(DirectMemBlock **head, off_t start, size_t len) {
+    DirectMemBlock *n = (DirectMemBlock *)calloc(1, sizeof(*n));
+    if (!n) return false;
+    n->phys_offset = start;
+    n->size = len;
+    n->is_free = 1;
+    DirectMemBlock *prev = NULL, *at = *head;
+    while (at && at->phys_offset < start) {
+        prev = at;
+        at = at->next;
+    }
+    n->prev = prev;
+    n->next = at;
+    if (prev) prev->next = n;
+    else *head = n;
+    if (at) at->prev = n;
+    blk_coalesce(head);
+    return true;
+}
+
+// Removes [start, end) from the list. False when out of memory.
+static bool blk_cut_range(DirectMemBlock **head, off_t start, off_t end) {
+    if (!blk_split_at(head, start) || !blk_split_at(head, end)) return false;
+    for (DirectMemBlock *b = *head; b;) {
+        DirectMemBlock *next = b->next;
+        if (b->phys_offset >= start && b->phys_offset < end) {
+            if (b->prev) b->prev->next = next;
+            else *head = next;
+            if (next) next->prev = b->prev;
+            free(b);
+        }
+        b = next;
+    }
+    return true;
+}
+
+static void blk_free_list(DirectMemBlock **head) {
+    while (*head) {
+        DirectMemBlock *next = (*head)->next;
+        free(*head);
+        *head = next;
+    }
+}
+
+// Gives the pages of physical [phys, phys + len) back to the host; they read as zeros when used
+// again (madvise(MADV_DONTNEED) does not free them on macOS; on Linux a hole punched in the memory
+// file does). No guest range may map them any more.
+static void phys_drop(uint64_t phys, uint64_t len) {
+#if defined(__APPLE__)
+    if (g_phys_base && phys + len <= g_phys_size &&
+        mmap(g_phys_base + phys, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED)
+#else
+    if (g_phys_fd >= 0 && phys + len <= g_phys_size &&
+        fallocate(g_phys_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)phys, (off_t)len) != 0)
+#endif
+        fprintf(stderr, "[ps4-mem] ERROR: cannot release physical memory 0x%llx+0x%llx: %d\n",
+                (unsigned long long)phys, (unsigned long long)len, errno);
+}
 
 // Whether direct memory is backed by aliasable physical pages.
 static bool dm_phys_ready(void) {
@@ -64,7 +253,7 @@ void ps4_gnm_guest_remapped(uint64_t addr, uint64_t size) __attribute__((weak));
 
 static void dm_phys_init(void) {
     if (dm_phys_ready() || getenv("PS4_NO_PHYS_ALIAS")) return;
-    size_t sz = 128ULL << 30; // virtual only; pages are committed on first touch
+    size_t sz = PS4_PHYS_SIZE; // virtual only; pages are committed on first touch
 #if defined(__APPLE__)
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (p == MAP_FAILED) {
@@ -72,6 +261,7 @@ static void dm_phys_init(void) {
         return;
     }
     g_phys_base = (uint8_t *)p;
+    g_phys_view = g_phys_base;
 #else
     // A sparse memory file: no address space and no memory until pages are touched.
     const int fd = memfd_create("ps4-phys", MFD_CLOEXEC);
@@ -80,13 +270,20 @@ static void dm_phys_init(void) {
         if (fd >= 0) close(fd);
         return;
     }
+    void *view = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (view == MAP_FAILED) {
+        fprintf(stderr, "[ps4-mem] WARNING: cannot map the physical backing (%d); direct memory aliasing disabled\n", errno);
+        close(fd);
+        return;
+    }
     g_phys_fd = fd;
+    g_phys_view = (uint8_t *)view;
 #endif
     g_phys_size = sz;
 }
 
 // Map guest [vaddr, vaddr+len) onto physical [phys, phys+len). Caller holds g_direct_mutex.
-static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len) {
+static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len, int kind) {
 #if defined(__APPLE__)
     GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
     if (!g_phys_base || ((vaddr | phys | len) & 0x3fffULL) || phys + len > g_phys_size ||
@@ -109,6 +306,7 @@ static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len
         m->vaddr = vaddr;
         m->size = len;
         m->phys = phys;
+        m->kind = kind;
         m->next = g_dmaps;
         g_dmaps = m;
     }
@@ -131,6 +329,7 @@ static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len
         m->vaddr = vaddr;
         m->size = len;
         m->phys = phys;
+        m->kind = kind;
         m->next = g_dmaps;
         g_dmaps = m;
     }
@@ -157,12 +356,26 @@ void ps4_direct_mem_on_unmap(GuestContext *ctx, uint64_t addr, size_t size) {
         PS4_HITCH_TIMED(PS4_HITCH_VM, mmap(proc->mem_base + ostart, oend - ostart, PROT_READ | PROT_WRITE,
                                            MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0));
         if (ps4_gnm_guest_remapped) ps4_gnm_guest_remapped(ostart, oend - ostart);
+        // Only the overlap's physical pages go back, and only now that no guest range maps them:
+        // flexible memory to its free list, zeroed; pool memory to the pool, as it was.
+        const uint64_t pstart = m->phys + (ostart - m->vaddr), pend = pstart + (oend - ostart);
+        if (m->kind == DM_FLEXIBLE) {
+            phys_drop(pstart, pend - pstart);
+            if (!blk_free_range(&g_flex_blocks, (off_t)pstart, (off_t)pend))
+                fprintf(stderr, "[ps4-mem] ERROR: out of memory freeing flexible memory 0x%llx\n",
+                        (unsigned long long)pstart);
+        } else if (m->kind == DM_POOL) {
+            if (!blk_free_range(&g_pool_blocks, (off_t)pstart, (off_t)pend))
+                fprintf(stderr, "[ps4-mem] ERROR: out of memory returning pool memory 0x%llx\n",
+                        (unsigned long long)pstart);
+        }
         if (ostart > m->vaddr && oend < mend) {
             DirectMapping *tail = (DirectMapping *)calloc(1, sizeof(*tail));
             if (tail) {
                 tail->vaddr = oend;
                 tail->size = mend - oend;
                 tail->phys = m->phys + (oend - m->vaddr);
+                tail->kind = m->kind;
                 tail->next = m->next;
                 m->next = tail;
             }
@@ -189,7 +402,7 @@ static bool dm_lookup(uint64_t addr, uint64_t *start, uint64_t *end, uint64_t *p
     bool ok = false;
     pthread_mutex_lock(&g_direct_mutex);
     for (DirectMapping *m = g_dmaps; m; m = m->next) {
-        if (addr >= m->vaddr && addr < m->vaddr + m->size) {
+        if (m->kind == DM_DIRECT && addr >= m->vaddr && addr < m->vaddr + m->size) {
             *start = m->vaddr;
             *end = m->vaddr + m->size;
             *phys = m->phys;
@@ -200,6 +413,23 @@ static bool dm_lookup(uint64_t addr, uint64_t *start, uint64_t *end, uint64_t *p
     pthread_mutex_unlock(&g_direct_mutex);
     return ok;
 }
+uint64_t ps4_guest_backing(uint64_t guest, uint64_t len, uint8_t **host) {
+    uint64_t n = 0;
+    pthread_mutex_lock(&g_direct_mutex);
+    if (g_phys_view) {
+        for (DirectMapping *m = g_dmaps; m; m = m->next) {
+            if (guest >= m->vaddr && guest < m->vaddr + m->size) {
+                *host = g_phys_view + m->phys + (guest - m->vaddr);
+                n = m->vaddr + m->size - guest;
+                if (n > len) n = len;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_direct_mutex);
+    return n;
+}
+
 static int g_direct_inited = 0;
 static size_t g_direct_size;       // set by ps4_direct_mem_configure
 static bool g_direct_configured;  // ps4_direct_mem_configure ran
@@ -236,11 +466,19 @@ static size_t direct_mem_size_override(void) {
     return (size_t)val;
 }
 
+// Direct memory lies below the flexible region of the physical backing.
+static size_t clamp_direct_size(size_t size) {
+    if (size <= PS4_PHYS_FLEXIBLE_BASE) return size;
+    fprintf(stderr, "[ps4-mem] ERROR: direct memory %zu MiB does not fit below the flexible region; %llu MiB\n",
+            size >> 20, (unsigned long long)(PS4_PHYS_FLEXIBLE_BASE >> 20));
+    return (size_t)PS4_PHYS_FLEXIBLE_BASE;
+}
+
 // The size before ps4_direct_mem_configure ran is the one of a process without parameters.
 static size_t get_total_direct_mem_size(void) {
     if (g_direct_configured) return g_direct_size;
     size_t over = direct_mem_size_override();
-    if (over) return over;
+    if (over) return clamp_direct_size(over);
     return (size_t)ps4_direct_mem_size_rule(0, sceKernelIsNeoMode() != 0, 0, 0, 0, 0);
 }
 
@@ -278,7 +516,7 @@ void ps4_direct_mem_configure(GuestContext *ctx, uint64_t proc_param_addr) {
     const size_t over = direct_mem_size_override();
     if (over) {
         printf("[ps4-mem] PS4_DIRECT_MEM_SIZE: direct memory %zu MiB instead (not console behaviour)\n", over >> 20);
-        total = over;
+        total = clamp_direct_size(over);
     }
     fflush(stdout);
 
@@ -319,6 +557,7 @@ int ps4_direct_mem_init(void) {
         g_direct_blocks->prev = NULL;
         g_direct_inited = 1;
         dm_phys_init();
+        if (!g_flex_blocks) blk_insert_free(&g_flex_blocks, (off_t)PS4_PHYS_FLEXIBLE_BASE, PS4_PHYS_SIZE - PS4_PHYS_FLEXIBLE_BASE);
     }
     pthread_mutex_unlock(&g_direct_mutex);
     return 0;
@@ -333,6 +572,8 @@ void ps4_direct_mem_destroy(void) {
         curr = next;
     }
     g_direct_blocks = NULL;
+    blk_free_list(&g_flex_blocks);
+    blk_free_list(&g_pool_blocks);
     g_direct_inited = 0;
     pthread_mutex_unlock(&g_direct_mutex);
 }
@@ -376,58 +617,15 @@ int sceKernelAllocateDirectMemory(off_t searchStart, off_t searchEnd, size_t len
     ps4_direct_mem_init();
 
     pthread_mutex_lock(&g_direct_mutex);
-    DirectMemBlock *best = NULL;
-    size_t alloc_start = 0;
-    for (DirectMemBlock *curr = g_direct_blocks; curr; curr = curr->next) {
-        if (!curr->is_free) continue;
-        const size_t block_start = (size_t)curr->phys_offset, block_end = block_start + curr->size;
-        const size_t from = block_start > (size_t)searchStart ? block_start : (size_t)searchStart;
-        const size_t start = (from + alignment - 1) & ~(alignment - 1);
-        if (start < from || start + aligned_len > block_end) continue;
-        if (start + aligned_len > (size_t)searchEnd) break; // blocks are in address order
-        best = curr;
-        alloc_start = start;
-        break;
-    }
-
-    // Bookkeeping for the split: a leading free block and a trailing one, made before any change.
-    const size_t front_pad = best ? alloc_start - (size_t)best->phys_offset : 0;
-    DirectMemBlock *pad_block = best && front_pad ? (DirectMemBlock *)calloc(1, sizeof(DirectMemBlock)) : NULL;
-    DirectMemBlock *tail = best && best->size - front_pad > aligned_len ? (DirectMemBlock *)calloc(1, sizeof(DirectMemBlock)) : NULL;
-    if (!best || (front_pad && !pad_block) || (best->size - front_pad > aligned_len && !tail)) {
+    DirectMemBlock *best = blk_alloc(&g_direct_blocks, (size_t)searchStart, (size_t)searchEnd, aligned_len, alignment);
+    if (!best) {
         pthread_mutex_unlock(&g_direct_mutex);
-        free(pad_block);
-        free(tail);
         fprintf(stderr, "[ps4-mem] sceKernelAllocateDirectMemory: no free %zu MiB in [0x%llx, 0x%llx) of %zu MiB\n",
                 aligned_len >> 20, (unsigned long long)searchStart, (unsigned long long)searchEnd,
                 get_total_direct_mem_size() >> 20);
         return 0x80020023; // ORBIS_KERNEL_ERROR_EAGAIN
     }
 
-    if (pad_block) {
-        pad_block->phys_offset = best->phys_offset;
-        pad_block->size = front_pad;
-        pad_block->is_free = 1;
-        pad_block->prev = best->prev;
-        pad_block->next = best;
-        if (best->prev) best->prev->next = pad_block;
-        else g_direct_blocks = pad_block;
-        best->prev = pad_block;
-        best->phys_offset = (off_t)alloc_start;
-        best->size -= front_pad;
-    }
-    if (tail) {
-        tail->phys_offset = best->phys_offset + (off_t)aligned_len;
-        tail->size = best->size - aligned_len;
-        tail->is_free = 1;
-        tail->prev = best;
-        tail->next = best->next;
-        if (best->next) best->next->prev = tail;
-        best->next = tail;
-        best->size = aligned_len;
-    }
-
-    best->is_free = 0;
     best->memory_type = type;
     *physAddrOut = best->phys_offset;
     pthread_mutex_unlock(&g_direct_mutex);
@@ -494,32 +692,13 @@ int sceKernelMapDirectMemory(GuestContext *ctx, void **addrInOut, size_t length,
 
     found->mapped_guest_vaddr = vaddr;
     *addrInOut = (void *)vaddr;
-    if (dm_alias(ctx, vaddr, (uint64_t)physAddr, (length + 0x3fffULL) & ~0x3fffULL) != 0 && dm_phys_ready()) {
+    if (dm_alias(ctx, vaddr, (uint64_t)physAddr, (length + 0x3fffULL) & ~0x3fffULL, DM_DIRECT) != 0 && dm_phys_ready()) {
         fprintf(stderr, "[ps4-mem] WARNING: direct mapping 0x%llx (phys 0x%llx) is not physically aliased\n",
                 (unsigned long long)vaddr, (unsigned long long)physAddr);
     }
 
     pthread_mutex_unlock(&g_direct_mutex);
     return 0;
-}
-
-// Splits the block holding phys at phys, so that a block starts there. Caller holds
-// g_direct_mutex. False when out of memory.
-static bool dm_split_at(off_t phys) {
-    for (DirectMemBlock *b = g_direct_blocks; b; b = b->next) {
-        if (phys <= b->phys_offset || phys >= b->phys_offset + (off_t)b->size) continue;
-        DirectMemBlock *tail = (DirectMemBlock *)calloc(1, sizeof(*tail));
-        if (!tail) return false;
-        *tail = *b;
-        tail->phys_offset = phys;
-        tail->size = b->size - (size_t)(phys - b->phys_offset);
-        tail->prev = b;
-        if (b->next) b->next->prev = tail;
-        b->next = tail;
-        b->size -= tail->size;
-        return true;
-    }
-    return true;
 }
 
 // Releases direct memory [physAddr, physAddr + length), as shadPS4's DmemManager::Free: start
@@ -574,40 +753,23 @@ static int dm_release(GuestContext *ctx, off_t physAddr, size_t length, bool che
     free(unmap);
 
     pthread_mutex_lock(&g_direct_mutex);
-    if (!dm_split_at(start) || !dm_split_at(end)) {
+    if (!blk_split_at(&g_direct_blocks, start) || !blk_split_at(&g_direct_blocks, end)) {
         pthread_mutex_unlock(&g_direct_mutex);
         return 0x8002000c; // ENOMEM
     }
     for (DirectMemBlock *b = g_direct_blocks; b; b = b->next) {
         if (b->phys_offset >= start && b->phys_offset < end && !b->is_free) {
-            // Fresh pages give the memory back to the host (madvise(MADV_DONTNEED) does not on
-            // macOS; on Linux a hole punched in the memory file frees its pages). No guest range
-            // maps them any more.
-#if defined(__APPLE__)
-            if (g_phys_base && (uint64_t)b->phys_offset + b->size <= g_phys_size &&
-                mmap(g_phys_base + b->phys_offset, b->size, PROT_READ | PROT_WRITE,
-                     MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED)
-#else
-            if (g_phys_fd >= 0 && (uint64_t)b->phys_offset + b->size <= g_phys_size &&
-                fallocate(g_phys_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, b->phys_offset, (off_t)b->size) != 0)
-#endif
-                fprintf(stderr, "[ps4-mem] ERROR: cannot release direct memory 0x%llx+0x%zx: %d\n",
-                        (unsigned long long)b->phys_offset, b->size, errno);
+            phys_drop((uint64_t)b->phys_offset, b->size);
             b->is_free = 1;
             b->mapped_guest_vaddr = 0;
         }
     }
-    // Coalesce neighbouring free blocks.
-    for (DirectMemBlock *b = g_direct_blocks; b && b->next;) {
-        DirectMemBlock *next = b->next;
-        if (b->is_free && next->is_free) {
-            b->size += next->size;
-            b->next = next->next;
-            if (next->next) next->next->prev = b;
-            free(next);
-        } else {
-            b = next;
-        }
+    blk_coalesce(&g_direct_blocks);
+    // Released pool memory leaves the pool; its commits were unmapped above, which gave their
+    // pieces back to the pool first.
+    if (!blk_cut_range(&g_pool_blocks, start, end)) {
+        pthread_mutex_unlock(&g_direct_mutex);
+        return 0x8002000c; // ENOMEM
     }
     pthread_mutex_unlock(&g_direct_mutex);
     return 0;
@@ -652,6 +814,22 @@ int sceKernelMapNamedFlexibleMemory(GuestContext *ctx, void **addrInOut, size_t 
                 tag, length, length, *addrInOut);
         return 0x8002000c; // ORBIS_KERNEL_ERROR_ENOMEM
     }
+
+    // Physical pages from the flexible region, so the memory has a host view (ps4_guest_backing).
+    ps4_direct_mem_init();
+    pthread_mutex_lock(&g_direct_mutex);
+    if (dm_phys_ready()) {
+        DirectMemBlock *b = blk_alloc(&g_flex_blocks, (size_t)PS4_PHYS_FLEXIBLE_BASE, (size_t)PS4_PHYS_SIZE, aligned_len, 16384);
+        if (!b || dm_alias(ctx, vaddr, (uint64_t)b->phys_offset, aligned_len, DM_FLEXIBLE) != 0) {
+            if (b) blk_free_range(&g_flex_blocks, b->phys_offset, b->phys_offset + (off_t)aligned_len);
+            pthread_mutex_unlock(&g_direct_mutex);
+            fprintf(stderr, "[ps4-mem] sceKernelMapNamedFlexibleMemory: no physical memory for %zu KiB\n", aligned_len >> 10);
+            recomp_vm_free(ctx, vaddr, aligned_len);
+            return 0x8002000c; // ORBIS_KERNEL_ERROR_ENOMEM
+        }
+        b->mapped_guest_vaddr = vaddr;
+    }
+    pthread_mutex_unlock(&g_direct_mutex);
 
     *addrInOut = (void *)vaddr;
     printf("[ps4-mem] sceKernelMapNamedFlexibleMemory SUCCESS: out=%p\n", (void *)vaddr);
@@ -892,17 +1070,54 @@ int sceKernelMemoryPoolExpand(GuestContext *ctx, off_t searchStart, off_t search
     if (len == 0 || !physAddrOut || searchStart < 0 || searchEnd <= searchStart) return 0x80020016;
     if (alignment == 0) alignment = 64ULL * 1024; // 64KB default alignment
     const int rc = sceKernelAllocateDirectMemory(searchStart, searchEnd, len, alignment, 3 /* POOLED */, physAddrOut);
-    return rc == (int)0x80020023 ? (int)0x8002000c : rc; // EAGAIN -> ORBIS_KERNEL_ERROR_ENOMEM
+    if (rc != 0) return rc == (int)0x80020023 ? (int)0x8002000c : rc; // EAGAIN -> ORBIS_KERNEL_ERROR_ENOMEM
+    // The allocation joins the pool, from which sceKernelMemoryPoolCommit takes its pages.
+    pthread_mutex_lock(&g_direct_mutex);
+    size_t size = 0;
+    for (DirectMemBlock *b = g_direct_blocks; b; b = b->next) {
+        if (b->phys_offset == *physAddrOut) {
+            size = b->size;
+            break;
+        }
+    }
+    const bool ok = size && blk_insert_free(&g_pool_blocks, *physAddrOut, size);
+    pthread_mutex_unlock(&g_direct_mutex);
+    return ok ? 0 : (int)0x8002000c; // ORBIS_KERNEL_ERROR_ENOMEM
 }
 
+// As shadPS4's MemoryManager::PoolCommit: the commit takes physical pages from the pool, first fit
+// and possibly in several pieces, and fails with ENOMEM when the pool has too few. Without a
+// physical backing (PS4_NO_PHYS_ALIAS) the reservation's own pages stay, as before.
 int sceKernelMemoryPoolCommit(GuestContext *ctx, void *addr, size_t len, int type, int prot, int flags) {
-    // the pool reservation is already backed read/write by the host mapping
     (void)type;
     (void)prot;
     (void)flags;
     if (!ctx || !addr) return -EINVAL;
     if (len == 0) return 0; // ORBIS_OK for zero-length commit
-    return recomp_vm_pool_set_committed(ctx, (uint64_t)addr, len, true) == 0 ? 0 : (int)0x8002000c; // ENOMEM
+    const uint64_t va = (uint64_t)addr;
+    const size_t aligned_len = (len + 0x3fffULL) & ~(size_t)0x3fff;
+    if (va & 0x3fffULL) return 0x80020016; // ORBIS_KERNEL_ERROR_EINVAL
+    ps4_direct_mem_init();
+    pthread_mutex_lock(&g_direct_mutex);
+    if (dm_phys_ready()) {
+        size_t done = 0;
+        while (done < aligned_len) {
+            DirectMemBlock *b = blk_alloc_upto(&g_pool_blocks, aligned_len - done);
+            if (!b || dm_alias(ctx, va + done, (uint64_t)b->phys_offset, b->size, DM_POOL) != 0) {
+                if (b) blk_free_range(&g_pool_blocks, b->phys_offset, b->phys_offset + (off_t)b->size);
+                pthread_mutex_unlock(&g_direct_mutex);
+                fprintf(stderr, "[ps4-mem] sceKernelMemoryPoolCommit: the pool has too little memory for %zu KiB at 0x%llx\n",
+                        aligned_len >> 10, (unsigned long long)va);
+                // Give back what this commit took (ps4_direct_mem_on_unmap takes g_direct_mutex).
+                if (done) ps4_direct_mem_on_unmap(ctx, va, done);
+                return 0x8002000c; // ORBIS_KERNEL_ERROR_ENOMEM
+            }
+            b->mapped_guest_vaddr = va + done;
+            done += b->size;
+        }
+    }
+    pthread_mutex_unlock(&g_direct_mutex);
+    return recomp_vm_pool_set_committed(ctx, va, len, true) == 0 ? 0 : (int)0x8002000c; // ENOMEM
 }
 
 int sceKernelMemoryPoolDecommit(GuestContext *ctx, void *addr, size_t len, int flags) {
@@ -910,6 +1125,8 @@ int sceKernelMemoryPoolDecommit(GuestContext *ctx, void *addr, size_t len, int f
     if (!ctx || !addr || len == 0) return -EINVAL;
     GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
     uint64_t vaddr = (uint64_t)addr;
+    // The committed pages go back to the pool (shadPS4's PoolDecommit).
+    ps4_direct_mem_on_unmap(ctx, vaddr, len);
     if (proc->mem_base && vaddr + len <= proc->mem_size) {
 #if defined(__APPLE__) || defined(__linux__)
         madvise(proc->mem_base + vaddr, len, MADV_DONTNEED);

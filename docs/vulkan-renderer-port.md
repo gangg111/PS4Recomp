@@ -60,6 +60,30 @@ Guest memory stays ordinary host memory: the video core copies guest data into V
 and images and writes results back through the facade, so guest RAM allocated by Vulkan
 (Spike A's fd export) is not needed for this design.
 
+#### Host view of guest memory
+
+shadPS4's `MemoryManager` reads and writes guest memory through a second, never-protected view of
+its physical backing, so the GPU thread can copy into a page the page tracker has write-protected
+without faulting while it holds cache locks. The runtime gives every guest page the video core can
+use such a view (`ps4_guest_backing` in `ps4_direct_mem.h`):
+- the physical backing (`ps4-phys`: a sparse 16 GiB memory file on Linux and Android, a sparse
+  region on macOS) holds direct memory in `[0, 8 GiB)` and flexible memory above it; Linux maps the
+  file a second time as the host view, macOS uses the region itself;
+- flexible memory takes its pages from the flexible region and gives them back, zeroed, when the
+  guest unmaps it (all of it or part of it);
+- pool commits take pages from the direct memory `sceKernelMemoryPoolExpand` gave the pool, first
+  fit, possibly in several pieces, and fail with ENOMEM when the pool has too few, as shadPS4's
+  `PoolCommit`; decommit gives them back unchanged; releasing pooled direct memory takes it out of
+  the pool;
+- the lookup takes only `g_direct_mutex`, never the VM lock.
+
+Memory the guest maps any other way (anonymous `sceKernelMmap`, the executable's own segments)
+has no host view; the facade treats it as shadPS4 treats memory without backing. Tested by
+`pkg/hosttest/testdata/direct_mem` (cases `flexible`, `pool`, `direct`), built with the NDK and
+run on the Fold7: each case passes three runs in a row, the existing `release` and `query` cases
+still pass, and `negative` (expects remapped flexible memory to keep its contents) fails. Sixteen
+adjacent 16 KiB pool commits add two host mappings, not sixteen. Not run on macOS.
+
 #### Fault handler ownership
 
 The runtime's SIGSEGV/SIGBUS handler (`recomp_install_crash_handler`) only reports a crash, and

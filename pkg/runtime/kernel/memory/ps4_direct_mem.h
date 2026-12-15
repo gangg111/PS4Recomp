@@ -24,6 +24,12 @@ extern "C" {
 #define PS4_MEM_NO_EXTENDED_1_NEO_MIB 256ULL     // taken in Neo mode without extended memory 1
 #define PS4_MEM_SDK_EXTENDED_ALWAYS 0x05000000u  // from SDK 5.00 on, both extended memories are on
 
+// Layout of the physical memory backing (ps4_direct_mem.c): direct memory, pooled memory included,
+// in [0, PS4_PHYS_FLEXIBLE_BASE), flexible memory above it. Both regions exceed the console's
+// memory; the backing is sparse, so only pages in use take host memory.
+#define PS4_PHYS_FLEXIBLE_BASE (8ULL << 30)
+#define PS4_PHYS_SIZE (16ULL << 30)
+
 // SceKernelVirtualQueryInfo (72 bytes, shadPS4 OrbisVirtualQueryInfo): the flags are one byte,
 // the name follows it.
 typedef struct OrbisKernelVirtualQueryInfo {
@@ -81,6 +87,13 @@ uint64_t ps4_direct_mem_size_rule(uint32_t sdk, int neo, int has_flex, uint64_t 
 void ps4_direct_mem_configure(GuestContext *ctx, uint64_t proc_param_addr);
 int ps4_direct_mem_init(void);
 void ps4_direct_mem_on_unmap(GuestContext *ctx, uint64_t addr, size_t size);
+
+// The host view of guest memory that has physical pages (direct, flexible and committed pool
+// memory): sets *host to the same memory as guest address `guest`, through a mapping that
+// protecting the guest view (the Vulkan video core's page tracker) does not affect, and returns
+// how many of the `len` bytes from `guest` are contiguous there; 0 when `guest` has no physical
+// pages. The pointer stays valid while the guest keeps the range mapped.
+uint64_t ps4_guest_backing(uint64_t guest, uint64_t len, uint8_t **host);
 void ps4_direct_mem_destroy(void);
 
 // Direct Memory
