@@ -76,14 +76,31 @@ intrinsics, Xbyak and inline assembly: `common/arch.h`, `assert.cpp`, `rdtsc.h`,
 `spin_lock.cpp`, `uint128.h`, `va_ctx.h`, and the Xbyak pass already replaced in
 gcn-recompiler. `video_core` itself has none.
 
-#### NDK syntax census
+#### Toolchain and NDK syntax census
 
-42 sources (`video_core`, `gnmdriver`, `videoout`) with NDK r26b clang 17, host shaders
-compiled to headers with the NDK's `glslc` (same list and defines as
-`host_shaders/CMakeLists.txt`). 30 fail. The blocker is the toolchain: r26b's libc++ has no
-`std::jthread` or `<stop_token>` (13 files), not even with `-fexperimental-library`. Next:
-`nlohmann/json.hpp` (17 files, through `core/emulator_settings.h`), `SDL3` through
-`sdl_window.h` (`vk_instance.cpp`), and clang 17 rejecting implicitly deleted default
-constructors in the shader recompiler's IR (`RegTag`, `TypedValue`). The NDK has to move to a
-release whose libc++ ships `jthread` before the census means more (r29.0.14206865 is the
-newest stable NDK in Google's SDK repository).
+42 sources (`video_core`, `gnmdriver`, `videoout`), host shaders compiled to headers with the
+NDK's `glslc` (same list and defines as `host_shaders/CMakeLists.txt`).
+
+- NDK r26b (clang 17): 30 fail. Its libc++ has no `std::jthread` or `<stop_token>` (13 files),
+  not even with `-fexperimental-library`; clang 17 also rejects implicitly deleted default
+  constructors in the shader recompiler's IR (`RegTag`, `TypedValue`).
+- NDK r29 (`29.0.14206865`, clang 21, SHA-1 of the Windows archive checked against Google's SDK
+  repository; nlohmann/json `55f93686c015`, SHA-256
+  `67f4cdd9ca930c9c1e130af4a437c7fc98fab77a2846fc2d2a14b4943831f8ef`): 6 fail.
+  `vk_instance.cpp`, `vk_platform.cpp`, `vk_presenter.cpp` and `vk_swapchain.cpp` include
+  `sdl_window.h` (SDL3); `cache_storage.cpp` needs miniz's CMake-generated `miniz_export.h`;
+  `renderdoc.cpp` needs the RenderDoc header and stays out of the build.
+
+The renderer is built with r29. The C runtime and its device tests build with r29 too:
+`tests/vdec_android_test` and `tests/audioout_android_test` built with r29 pass on the Fold7
+with the same results as with r26b, and their negative controls fail. The third-party C
+libraries of `scripts/build-android-deps.sh` (built with r26b) are C only, so they link into
+r29 code without a C++ runtime mismatch.
+
+#### The window the renderer needs
+
+`Frontend::WindowSDL` is used for its size (`GetWidth`, `GetHeight`, the swapchain is recreated
+when they change) and its `WindowSystemInfo` (window system type and the native surface handle),
+which `vk_platform.cpp` turns into a surface and the instance extensions. On Android it becomes a
+class over `ANativeWindow`, with an Android window system type creating the surface through
+`VK_KHR_android_surface`.
