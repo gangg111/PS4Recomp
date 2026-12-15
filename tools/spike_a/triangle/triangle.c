@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Spike A, krok 6: trójkąt Vulkan na ANativeWindow (NativeActivity, bez Javy).
-// Loguje do logcat (tag SPIKEA): format i rozmiar swapchaina, currentTransform, fps.
+// Spike A, step 6: Vulkan triangle on ANativeWindow (NativeActivity, no Java).
+// Logs to logcat (tag SPIKEA): swapchain format and size, currentTransform, fps.
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
@@ -16,7 +16,7 @@
     do {                                                                            \
         VkResult r_ = (x);                                                          \
         if (r_ != VK_SUCCESS) {                                                     \
-            LOG("BLAD %s:%d %s -> %d", __FILE__, __LINE__, #x, (int)r_);            \
+            LOG("ERROR %s:%d %s -> %d", __FILE__, __LINE__, #x, (int)r_);            \
             return -1;                                                              \
         }                                                                           \
     } while (0)
@@ -78,7 +78,7 @@ static int init_device(void) {
     vkEnumeratePhysicalDevices(S.inst, &n, &S.pd);
     VkPhysicalDeviceProperties p;
     vkGetPhysicalDeviceProperties(S.pd, &p);
-    LOG("urzadzenie %s", p.deviceName);
+    LOG("device %s", p.deviceName);
 
     uint32_t qn = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(S.pd, &qn, NULL);
@@ -147,7 +147,7 @@ static int create_swapchain(ANativeWindow *win) {
     if (!(caps.supportedCompositeAlpha & alpha)) alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     uint32_t want = caps.minImageCount + 1;
     if (caps.maxImageCount && want > caps.maxImageCount) want = caps.maxImageCount;
-    LOG("powierzchnia support=%u ext=%ux%u transform=0x%x supportedTransforms=0x%x minImg=%u fmt=%d formats=%u",
+    LOG("surface support=%u ext=%ux%u transform=0x%x supportedTransforms=0x%x minImg=%u fmt=%d formats=%u",
         sup, S.ext.width, S.ext.height, caps.currentTransform, caps.supportedTransforms, caps.minImageCount,
         (int)S.fmt, fn);
 
@@ -160,7 +160,7 @@ static int create_swapchain(ANativeWindow *win) {
     sci.imageArrayLayers = 1;
     sci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sci.preTransform = caps.currentTransform; // pre-transform po stronie aplikacji: do zrobienia w hoście
+    sci.preTransform = caps.currentTransform; // app-side pre-transform: host work, not part of this spike
     sci.compositeAlpha = alpha;
     sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sci.clipped = VK_TRUE;
@@ -242,7 +242,7 @@ static int create_swapchain(ANativeWindow *win) {
     gpi.renderPass = S.rp;
     double t0 = now_s();
     CHECK(vkCreateGraphicsPipelines(S.dev, VK_NULL_HANDLE, 1, &gpi, NULL, &S.pipe));
-    LOG("potok utworzony w %.2f ms", (now_s() - t0) * 1e3);
+    LOG("pipeline created in %.2f ms", (now_s() - t0) * 1e3);
     vkDestroyShaderModule(S.dev, vs, NULL);
     vkDestroyShaderModule(S.dev, fs, NULL);
 
@@ -290,7 +290,7 @@ static int create_swapchain(ANativeWindow *win) {
     S.frames_last = 0;
     S.t_start = S.t_last = now_s();
     S.ready = 1;
-    LOG("swapchain gotowy: %u obrazow", S.n);
+    LOG("swapchain ready: %u images", S.n);
     return 0;
 }
 
@@ -341,12 +341,12 @@ static void draw(void) {
     S.frames++;
     double t = now_s();
     if (t - S.t_last >= 2.0) {
-        LOG("fps=%.1f klatki=%llu", (S.frames - S.frames_last) / (t - S.t_last), (unsigned long long)S.frames);
+        LOG("fps=%.1f frames=%llu", (S.frames - S.frames_last) / (t - S.t_last), (unsigned long long)S.frames);
         S.t_last = t;
         S.frames_last = S.frames;
     }
     if (S.frames == 300)
-        LOG("TROJKAT OK: 300 klatek w %.2f s (sredni %.2f ms/klatke)", t - S.t_start,
+        LOG("TRIANGLE OK: 300 frames in %.2f s (mean %.2f ms/frame)", t - S.t_start,
             (t - S.t_start) * 1e3 / 300.0);
 }
 
@@ -354,13 +354,13 @@ static void on_cmd(struct android_app *app, int32_t cmd) {
     switch (cmd) {
     case APP_CMD_INIT_WINDOW:
         if (app->window) {
-            LOG("okno %dx%d", ANativeWindow_getWidth(app->window), ANativeWindow_getHeight(app->window));
+            LOG("window %dx%d", ANativeWindow_getWidth(app->window), ANativeWindow_getHeight(app->window));
             if (!S.dev && init_device() != 0) return;
             create_swapchain(app->window);
         }
         break;
     case APP_CMD_TERM_WINDOW:
-        LOG("koniec okna po %llu klatkach", (unsigned long long)S.frames);
+        LOG("window terminated after %llu frames", (unsigned long long)S.frames);
         destroy_swapchain();
         break;
     default:

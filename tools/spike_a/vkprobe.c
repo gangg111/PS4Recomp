@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Spike A: sonda Adreno dla portu PS4Recomp na Androida.
-// Uruchamiana z `adb shell /data/local/tmp/vkprobe`, bez APK.
-// Wypisuje linie key=value: raport Vulkana, wybrane funkcje i limity, formaty,
-// test importu pamieci hosta (VK_EXT_external_memory_host) i koszt sledzenia
-// zapisow przez mprotect/SIGSEGV.
+// Spike A: Adreno probe for the PS4Recomp Android port.
+// Run from `adb shell /data/local/tmp/vkprobe`, no APK needed.
+// Prints key=value lines: Vulkan report, selected features and limits, formats,
+// host memory import test (VK_EXT_external_memory_host), Vulkan memory exported
+// as an fd and mapped at a fixed address, and the cost of mprotect/SIGSEGV
+// write tracking.
 #include <vulkan/vulkan.h>
 
 #include <errno.h>
@@ -40,7 +41,7 @@ static int has_ext(const char *name) {
     return 0;
 }
 
-// Sledzenie zapisow: handler zdejmuje ochrone z jednej strony hosta i liczy.
+// Write tracking: the handler unprotects one host page and counts the fault.
 static volatile uint64_t g_faults;
 static uintptr_t g_page;
 
@@ -73,7 +74,7 @@ static void write_tracking_region(const char *tag, uint8_t *p, size_t size) {
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGSEGV, &sa, &old);
 
-    // Przebieg 1: zapis co 4 KB (granulacja strony PS4), ochrona na calym regionie.
+    // Pass 1: a write every 4 KB (PS4 page granularity), whole region protected.
     mprotect(p, size, PROT_READ);
     g_faults = 0;
     double t0 = now_ns();
@@ -81,7 +82,7 @@ static void write_tracking_region(const char *tag, uint8_t *p, size_t size) {
     double t1 = now_ns();
     uint64_t f4 = g_faults;
 
-    // Przebieg 2: zapis co strone hosta: czysty koszt jednego bledu.
+    // Pass 2: a write every host page: the pure cost of one fault.
     mprotect(p, size, PROT_READ);
     g_faults = 0;
     double t2 = now_ns();
@@ -96,7 +97,7 @@ static void write_tracking_region(const char *tag, uint8_t *p, size_t size) {
            (t1 - t0) / 1e6);
     printf("%s.faults_hostpage=%llu ns_per_fault=%.0f\n", tag, (unsigned long long)fp,
            fp ? (t3 - t2) / fp : 0.0);
-    // Ile stron PS4 (4 KB) unieważnia jeden błąd: >1 oznacza fałszywe unieważnienia.
+    // PS4 pages (4 KB) invalidated per fault: >1 means false invalidations.
     printf("%s.guest_pages_per_fault=%lu\n", tag, (unsigned long)(g_page / 4096));
 }
 
@@ -254,7 +255,7 @@ static int host_import_test(VkPhysicalDevice pd, uint32_t qfam, VkDeviceSize ali
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
 
-// Przepustowosc CPU na regionie: odczyt (suma u64) i zapis (memset), GB/s.
+// CPU bandwidth on a region: read (u64 sum) and write (memset), GB/s.
 static void bandwidth(const char *tag, void *p, size_t size) {
     volatile uint64_t sink = 0;
     const uint64_t *q = (const uint64_t *)p;
@@ -274,8 +275,8 @@ static void bandwidth(const char *tag, void *p, size_t size) {
     (void)sink;
 }
 
-// Kierunek odwrotny do external_memory_host: Vulkan alokuje pamiec, eksportuje
-// ja jako fd, a CPU mapuje fd pod staly adres (jak RAM goscia).
+// The reverse of external_memory_host: Vulkan allocates the memory, exports
+// it as an fd, and the CPU maps the fd at a fixed address (like guest RAM).
 static int fd_map_test(VkPhysicalDevice pd, uint32_t qfam) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(pd, &mp);
@@ -316,7 +317,7 @@ static int fd_map_test(VkPhysicalDevice pd, uint32_t qfam) {
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(dev, buf, &mr);
 
-    // Preferencja: HOST_VISIBLE|COHERENT|CACHED, potem HOST_VISIBLE|COHERENT.
+    // Preference: HOST_VISIBLE|COHERENT|CACHED, then HOST_VISIBLE|COHERENT.
     const VkMemoryPropertyFlags want[2] = {
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT};
@@ -335,7 +336,7 @@ static int fd_map_test(VkPhysicalDevice pd, uint32_t qfam) {
         return 0;
     }
 
-    // opaque_fd_features 0x1 = DEDICATED_ONLY na Adreno: alokacja dedykowana buforowi.
+    // opaque_fd_features 0x1 = DEDICATED_ONLY on Adreno: allocation dedicated to the buffer.
     VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
     ded.buffer = buf;
     VkExportMemoryAllocateInfo exp = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
@@ -356,7 +357,7 @@ static int fd_map_test(VkPhysicalDevice pd, uint32_t qfam) {
     VkResult r = getFd(dev, &gfi, &fd);
     printf("fdmap.getfd_result=%d fd=%d\n", (int)r, fd);
 
-    // Staly adres ponizej 1 TiB, jak RAM goscia.
+    // Fixed address below 1 TiB, like guest RAM.
     void *want_addr = (void *)(uintptr_t)0x6000000000ull;
     uint8_t *cpu = MAP_FAILED;
     if (r == VK_SUCCESS)
