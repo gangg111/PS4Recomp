@@ -1,0 +1,36 @@
+### shadps4-video
+
+shadPS4's Vulkan video core, used as the renderer of the Android build (variant B of
+`SCOPING_ANDROID_VULKAN.md`; design notes in `docs/vulkan-renderer-port.md`).
+
+#### Origin and license
+
+Copied from **shadPS4** (https://github.com/shadps4-emu/shadPS4), commit
+`32021e41bc52f744c80d122e732e24e97496c98d`, the commit `3rdparty/gcn-recompiler` was taken
+from. Licensed **GPL-2.0-or-later**; every file keeps its SPDX and copyright header, and
+`LICENSE` is shadPS4's license text.
+
+Files copied, unchanged in the import commit:
+- `src/video_core/**`: the Liverpool PM4 processor, the Vulkan renderer, the buffer and texture
+  caches, page tracking and the host shaders' GLSL sources;
+- `src/core/libraries/gnmdriver/**` and `src/core/libraries/videoout/**`: the sceGnm* and
+  sceVideoOut libraries that feed it;
+- `src/core/emulator_settings.h`: the settings interface the video core reads;
+- `src/common/**`: the 55 files the above include (directly or through other `common` files),
+  with the `.cpp` of each such header.
+
+Not copied: the shader recompiler (the video core uses `3rdparty/gcn-recompiler`'s, which has
+the ARM64 change), and the emulator's own `core` (memory manager, signals, kernel, loader),
+window, input and ImGui layers. The runtime provides those interfaces itself.
+
+Every change after the import commit is listed in `docs/shadps4-video-custom-patches.md` and
+marked in the code with a `ps4recomp:` comment.
+
+#### Dependencies
+
+Fetched by `scripts/fetch-shadps4-video-deps.sh` at the commits shadPS4 `32021e4` pins as
+submodules, checked against SHA-256 sums: Vulkan-Headers, VulkanMemoryAllocator, robin-map,
+xxHash, abseil-cpp, ext-boost, Dear ImGui, miniz, tracy, half, nlohmann/json. fmt, magic_enum,
+sirit and SPIRV-Headers come from `3rdparty/gcn-recompiler/externals`.
+
+The video core is C++23 and needs NDK r29 or newer: r26b's libc++ has no `std::jthread`.

@@ -6,6 +6,7 @@ tools/
 /bin/
 /build/
 /3rdparty/*
+!/3rdparty/shadps4-video/
 .vscode/
 libgcn_recompiler.a
 pkg/thirdparty/assets/*
