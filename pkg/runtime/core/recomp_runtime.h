@@ -118,7 +118,6 @@ void ps4_direct_mem_destroy(void);
 void ps4_sync_destroy(void);
 void ps4_videoout_destroy(void);
 void ps4_equeue_destroy(void);
-void ps4_metal_screen_destroy(void);
 void ps4_host_run_main_loop(void);
 
 // Ends the process from an exit path (window close, Cmd+Q) without running static

@@ -8,7 +8,6 @@
 extern "C" {
 uint8_t* ps4_guest_memory_base(uint64_t* size);
 int ps4_videoout_is_flip_label(uint64_t addr);
-void ps4_vk_flip_label_released(void);
 }
 
 namespace Libraries::VideoOut {
@@ -29,9 +28,3 @@ VideoOutPort& RuntimeVoPort() {
 }
 
 } // namespace Libraries::VideoOut
-
-// Called by ps4_videoout.c after it clears a flip label (a release store), from the thread that
-// completes the flip.
-extern "C" void ps4_vk_flip_label_released(void) {
-    Libraries::VideoOut::RuntimeVoPort().SignalVoLabel();
-}

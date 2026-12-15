@@ -77,15 +77,17 @@ list(FILTER VIDEO_SOURCES EXCLUDE REGEX "/core/libraries/(gnmdriver|videoout)/")
 set(SHIM_SOURCES
     shim/core/memory.cpp
     shim/core/signals.cpp
+    gpu_backend.cpp
     gpu_interrupts.cpp
     video_out_port.cpp)
 
 # The shim's sources include runtime headers, which include each other by file name from every
-# directory under pkg/runtime/core, plus the direct memory header.
+# directory under pkg/runtime/core, plus the direct memory header and the presenter's pacing
+# (libSceVideoOut).
 file(GLOB_RECURSE RUNTIME_CORE_DIRS LIST_DIRECTORIES true ${REPO}/pkg/runtime/core/*)
 list(FILTER RUNTIME_CORE_DIRS INCLUDE REGEX "/[^/.]+$")
 set(RUNTIME_INCLUDE_DIRS ${REPO}/pkg/runtime/core ${RUNTIME_CORE_DIRS} ${REPO}/pkg/runtime
-    ${REPO}/pkg/runtime/kernel/memory)
+    ${REPO}/pkg/runtime/kernel/memory ${REPO}/pkg/runtime/modules/libSceVideoOut)
 set_source_files_properties(${SHIM_SOURCES} PROPERTIES INCLUDE_DIRECTORIES
                             "${RUNTIME_INCLUDE_DIRS}")
 
@@ -121,8 +123,12 @@ target_link_libraries(ps4_vk_video PUBLIC gcn_recompiler absl::flat_hash_map abs
 # Device tests (run on an arm64 Android device through adb).
 option(PS4_VK_TESTS "Build the renderer's device tests" OFF)
 if (PS4_VK_TESTS)
-    add_executable(vk_renderer_android_test ${REPO}/tests/vk_renderer_android_test/main.cpp)
-    target_include_directories(vk_renderer_android_test PRIVATE ${HOST_SHADERS_DIR})
+    # The presenter's pacing comes from the runtime's own sources.
+    add_executable(vk_renderer_android_test ${REPO}/tests/vk_renderer_android_test/main.cpp
+        ${REPO}/pkg/runtime/modules/libSceVideoOut/ps4_present_queue.c
+        ${REPO}/pkg/runtime/modules/libSceVideoOut/ps4_vblank_clock.c)
+    target_include_directories(vk_renderer_android_test PRIVATE ${HOST_SHADERS_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR} ${RUNTIME_INCLUDE_DIRS})
     target_link_libraries(vk_renderer_android_test PRIVATE ps4_vk_video mediandk)
     target_link_options(vk_renderer_android_test PRIVATE -static-libstdc++ -Wl,--error-limit=0)
 endif()

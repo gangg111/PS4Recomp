@@ -9,9 +9,10 @@
 // registered with sceGnmAddEqEvent; the runtime delivers them there (ps4_gnm_signal_interrupt in
 // pkg/runtime/modules/libSceGnmDriver/ps4_gnmdriver.c), with the same ids as the interrupts.
 //
-// GfxFlip and GpuIdle are not connected: the runtime flips and ends a submission on the submitting
-// thread (sceGnmSubmitAndFlipCommandBuffers, sceGnmSubmitDone), and replaces the flip requests in
-// command buffers with plain NOP packets, so the video core never raises GfxFlip for them.
+// GfxFlip is the GPU backend's own (gpu_backend.cpp): it raises it for the flip packets it puts
+// on the ring itself (the runtime replaces the guest's flip requests in command buffers with plain
+// NOP packets). GpuIdle is not connected: the runtime ends a submission on the submitting thread
+// (sceGnmSubmitDone).
 
 #include "gpu_interrupts.h"
 

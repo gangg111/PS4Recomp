@@ -1,4 +1,5 @@
 #include "recomp_runtime.h"
+#include "ps4_gpu.h"
 #include "ps4_direct_mem.h"
 #include "ps4_sysmodule.h"
 #include "ps4_vfs.h"
@@ -999,7 +1000,7 @@ void recomp_free_runtime(GuestContext *ctx) {
   if (!ctx)
     return;
 
-  ps4_metal_screen_destroy();
+  ps4_gpu_screen_destroy();
   ps4_keyboard_destroy();
   ps4_videoout_destroy();
   ps4_equeue_destroy();

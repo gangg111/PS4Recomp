@@ -141,7 +141,7 @@ void ps4_host_run_main_loop(void) {
 
 static int metal_screen_init_main(int width, int height, const char *title);
 
-int ps4_metal_screen_init(int width, int height, const char *title) {
+int ps4_gpu_screen_init(int width, int height, const char *title) {
     if (g_inited) return 0;
     __block int ret = 0;
     run_on_main(^{
@@ -577,7 +577,7 @@ static bool draw_screen_texture(id<MTLCommandBuffer> cb, id<CAMetalDrawable> dra
 
 int ps4_metal_screen_present_frame(const void *pixels, size_t pitch, int width, int height) {
     if (!g_inited) {
-        if (ps4_metal_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) {
+        if (ps4_gpu_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) {
             return -1;
         }
     }
@@ -633,7 +633,7 @@ int ps4_metal_screen_present_texture(void *texture) {
     if (!src) return -1;
     const int width = (int)src.width, height = (int)src.height;
     if (!g_inited) {
-        if (ps4_metal_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) return -1;
+        if (ps4_gpu_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) return -1;
     }
     presenter_drain();
     @autoreleasepool {
@@ -810,7 +810,7 @@ static _Atomic uint32_t g_gamma_bits = 0x3f800000u; // 1.0f
 static id<MTLRenderPipelineState> g_gamma_pso;
 static id<MTLRenderPipelineState> g_copy_pso;
 
-void ps4_metal_screen_set_gamma(float gamma) {
+void ps4_gpu_screen_set_gamma(float gamma) {
     uint32_t bits;
     memcpy(&bits, &gamma, sizeof(bits));
     atomic_store(&g_gamma_bits, bits);
@@ -1181,11 +1181,11 @@ static struct {
 static _Atomic int g_guest_flip_rate = 0;
 static _Atomic int g_guest_flip_mode = PS4_FLIP_MODE_VSYNC;
 
-void ps4_metal_screen_set_guest_flip_rate(int flip_rate) {
+void ps4_gpu_screen_set_guest_flip_rate(int flip_rate) {
     atomic_store(&g_guest_flip_rate, flip_rate);
 }
 
-void ps4_metal_screen_set_guest_flip_mode(int flip_mode) {
+void ps4_gpu_screen_set_guest_flip_mode(int flip_mode) {
     atomic_store(&g_guest_flip_mode, flip_mode);
 }
 
@@ -1479,7 +1479,7 @@ static void presenter_drain(void) {
 
 void *ps4_metal_screen_try_acquire_frame(int width, int height) {
     if (width <= 0 || height <= 0) return NULL;
-    if (!g_inited && ps4_metal_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) return NULL;
+    if (!g_inited && ps4_gpu_screen_init(width, height, "PS4Recomp - Native Metal Display") != 0) return NULL;
     presenter_start();
     int superseded = 0;
     const int s = ps4_pq_acquire(&g_pr.q, 0, &superseded, NULL);
@@ -1546,7 +1546,7 @@ int ps4_metal_screen_present_begin(void *texture, ps4_metal_screen_present_op *o
     id<MTLTexture> src = (__bridge id<MTLTexture>)texture;
     if (!src || !op) return -1;
     if (!g_inited) {
-        if (ps4_metal_screen_init((int)src.width, (int)src.height, "PS4Recomp - Native Metal Display") != 0) return -1;
+        if (ps4_gpu_screen_init((int)src.width, (int)src.height, "PS4Recomp - Native Metal Display") != 0) return -1;
     }
     presenter_start();
     int s = -1;
@@ -1766,7 +1766,7 @@ bool ps4_metal_screen_frames_held(void) {
     return held;
 }
 
-void ps4_metal_screen_set_hold_depth(int display_buffers) {
+void ps4_gpu_screen_set_hold_depth(int display_buffers) {
     const int d = display_buffers - 1 < 1 ? 1 : display_buffers - 1 > kHeldMax ? kHeldMax : display_buffers - 1;
     if (atomic_exchange(&g_hold_depth, d) != d)
         fprintf(stderr, "[metal-screen] up to %d frames held for the display (%d display buffers)\n", d, display_buffers);
@@ -2119,17 +2119,17 @@ static void metal_screen_pump_events_main(void) {
 }
 
 void *ps4_metal_screen_get_device(void) {
-    if (!g_inited) ps4_metal_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
+    if (!g_inited) ps4_gpu_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
     return (__bridge void *)g_device;
 }
 
 void *ps4_metal_screen_get_command_queue(void) {
-    if (!g_inited) ps4_metal_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
+    if (!g_inited) ps4_gpu_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
     return (__bridge void *)g_commandQueue;
 }
 
 void *ps4_metal_screen_get_layer(void) {
-    if (!g_inited) ps4_metal_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
+    if (!g_inited) ps4_gpu_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
     return (__bridge void *)g_metalLayer;
 }
 
@@ -2138,13 +2138,13 @@ void *ps4_metal_screen_get_window(void) {
 }
 
 void *ps4_metal_screen_get_texture(void) {
-    if (!g_inited) ps4_metal_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
+    if (!g_inited) ps4_gpu_screen_init(1920, 1080, "PS4Recomp - Native Metal Display");
     return (__bridge void *)g_screenTexture;
 }
 
 // No caller today (the process ends with _exit). The presenter thread is stopped, not joined:
 // a caller that tears down the device while frames are in flight must drain first.
-void ps4_metal_screen_destroy(void) {
+void ps4_gpu_screen_destroy(void) {
     if (atomic_load(&g_pr.started)) {
         presenter_drain();
         ps4_pq_stop(&g_pr.q);

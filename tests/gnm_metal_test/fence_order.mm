@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
         } else return 2;
         packet[0] = 0xc0000000u | ((payload - 1) << 16) | (op << 8);
         const uint32_t size = (payload + 1) * 4;
-        Check(ps4_gnm_metal_process_command_buffers(ctx, 1, &memory, &size, nullptr, nullptr) == 0,
+        Check(ps4_gpu_process_command_buffers(ctx, 1, &memory, &size, nullptr, nullptr) == 0,
               "PM4 completion packet processed");
         ps4draw::Flush(false);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));

@@ -3,8 +3,9 @@
 Status 2026-12-15. Variant B of `SCOPING_ANDROID_VULKAN.md`: the Metal renderer is not
 rewritten; shadPS4's Vulkan video core (Liverpool PM4 processor, `renderer_vulkan`, buffer and
 texture caches, page tracking) runs under the runtime on Android. The renderer builds and runs on
-the device's GPU (see "Linking"); it is not yet called by the runtime. This file records the
-decisions and the measurements behind them.
+the device's GPU (see "Linking") behind the runtime's GPU backend interface (see "The GPU backend
+interface"); the runtime itself is not linked for Android yet. This file records the decisions
+and the measurements behind them.
 
 #### Source
 
@@ -218,7 +219,8 @@ test are in "Linking"):
 
 `pkg/runtime/vulkan/CMakeLists.txt` builds the renderer for arm64-v8a with NDK r29 (Ninja,
 CMake 3.22 or newer; about 30 s for a full build here) as static libraries: `ps4_vk_video` (the
-video core with `renderdoc.cpp`, the shim, `gpu_interrupts.cpp`, `video_out_port.cpp`; host
+video core with `renderdoc.cpp`, the shim, `gpu_backend.cpp`, `gpu_interrupts.cpp`,
+`video_out_port.cpp`; host
 shaders compiled by `scripts/gen-shadps4-host-shaders.py` with the NDK's `glslc`),
 `gcn_recompiler` (its own CMake build with `GCN_BUILD_MSL=OFF`, gcn-recompiler patch 6.39),
 abseil's `flat_hash_map` and `flat_hash_set` (abseil's CMake build, as shadPS4 links it), xxHash
@@ -240,32 +242,61 @@ libraries (every other symbol resolves inside them):
 | `ps4_gnm_signal_interrupt` | `modules/libSceGnmDriver/ps4_gnmdriver.c` | GPU interrupts |
 | `ps4_videoout_is_flip_label` | `modules/libSceVideoOut/ps4_videoout.c` | flip label waits |
 | `sceKernelIsNeoMode` | `modules/libkernel/ps4_kernel_sys.c` | PS4 Pro mode |
+| `ps4_compiled_sdk_version` | `modules/libkernel/ps4_kernel_sys.c` | hardware init sequence |
+| `ps4_flip_pacer_init`, `ps4_flip_pacer_plan` | `modules/libSceVideoOut/ps4_present_queue.c` | flip pacing |
+| `ps4_vblank_now_ns`, `ps4_vblank_epoch_ns`, `ps4_vblank_wait_until_ns` | `modules/libSceVideoOut/ps4_vblank_clock.c` | guest vblank timeline |
 | `sceKernelReadTsc`, `sceKernelGetTscFrequency` | `modules/libkernel/ps4_kernel_time.c` | guest clock |
 | `sceGnmGetGpuCoreClockFrequency` | `modules/libSceGnmDriver/ps4_gnmdriver.c` | GPU clock |
 | `stbi_write_png_to_func` | `modules/libSceJpegEnc/ps4_jpegenc.c` (stb) | presenter screenshots |
 
-The renderer gives the runtime `ps4_vk_connect_gpu_interrupts`, `ps4_vk_flip_label_released`
-(weak in `ps4_videoout.c`) and `ps4_guest_fault_hook`. Starting it, in this order:
-`Common::FS::SetUserDir`, `ps4_vk_connect_gpu_interrupts`, `AmdGpu::Liverpool`,
-`Liverpool::SetVoPort(&RuntimeVoPort())`, `Vulkan::Presenter(window, liverpool)`; a frame is
-prepared on the command processor thread (`Liverpool::SendCommand`) and presented from another,
-as shadPS4's video out driver does.
-
-`tests/vk_renderer_android_test` (built with `-DPS4_VK_TESTS=ON`) runs that on the device's GPU,
-with the runtime's interface stood in for (guest memory is an anonymous mapping) and a window
-from `AImageReader`, whose images it reads back: a graphics command buffer with
-`EVENT_WRITE_EOP` writes its 64-bit fence to guest memory and raises the end-of-pipe interrupt,
-and a 1280x720 linear A8R8G8B8 video out buffer in guest memory (left half red, right half blue)
-is presented into a 1600x720 window: black bars at x 0..160 and 1440..1600, red and blue
-between. Galaxy Z Fold7 (Adreno 830): PASS 3 of 3; `--negative` (no interrupt requested, a green
-buffer) fails 4 checks. The renderer logs `Failed to query layer properties: Success` at
-startup: shadPS4's message when the device has no instance layers, as Android without a
-debugging layer has; it then runs without layers.
+The renderer gives the runtime the GPU backend interface (next section), `ps4_vk_set_window`
+for the Android host and `ps4_guest_fault_hook`.
 
 Writing the test showed the end-of-pipe and end-of-shader fences going to `mem_base` twice (read
 in the code, before the first run; the test's fence check covers the end-of-pipe one): their
 packets now give the fence writer the guest address (`docs/shadps4-video-custom-patches.md`,
 "Guest addresses").
 
-Not done: the runtime does not call the renderer yet (its GNM submit and video out flip go to
-the Metal path), and the runtime itself is not linked for Android.
+#### The GPU backend interface
+
+`pkg/runtime/core/ps4_gpu.h` is what libSceGnmDriver, libSceVideoOut and the runtime core call
+for GPU work and the display; a build links one backend. On macOS the Metal renderer and the Metal
+screen implement it (the former `ps4_gnm_metal_*` and `ps4_metal_screen_*` entry points, renamed;
+the CPU fallback of a flip that is not rendered by the GPU moved from `ps4_videoout.c` into the
+Metal backend as `ps4_gpu_present_now`). On Android `pkg/runtime/vulkan/gpu_backend.cpp` does, on
+the video core, created on the first call on the window the host gave `ps4_vk_set_window`
+(Liverpool, its video out port, then the presenter, as shadPS4 starts them):
+
+| Interface | Vulkan backend |
+|---|---|
+| `ps4_gpu_process_command_buffers` | the hardware init sequence of the guest's SDK before the first submission of a frame (as shadPS4's libSceGnmDriver), then `Liverpool::SubmitGfx` of each DCB/CCB pair, as spans into the guest view |
+| `ps4_gpu_submit_done` (new: `sceGnmSubmitDone`) | `Liverpool::SubmitDone`: the rasterizer flushes; Metal commits every batch at once and does nothing here |
+| `ps4_gpu_process_compute_packets` | the slot's queue in `Liverpool::asc_queues` (inserted on its first span), `Liverpool::SubmitAsc`; the command processor advances the read pointer |
+| `ps4_gpu_reset_compute_queue` | waits for the GPU to go idle (Liverpool cannot drop submissions; shadPS4 waits the same way), erases the queue |
+| `ps4_gpu_present` | a flip packet (NOP, PatchedFlip payload) on the graphics ring; its GfxFlip interrupt (command processor thread) runs `on_reached` and `Presenter::PrepareFrame`; the present thread runs `Presenter::Present` and `on_done` |
+| `ps4_gpu_present_now` | `PrepareFrame` on the command processor thread, shown by the present thread after the frames before it |
+| `ps4_gpu_flip_label_released` | wakes Liverpool's waits on flip labels (`VideoOutPort::SignalVoLabel`) |
+| `ps4_gpu_screen_set_guest_flip_rate`, `_mode` | pacing by `ps4_flip_pacer_plan`, the Metal presenter's, on the guest vblank timeline |
+| `ps4_gpu_screen_set_hold_depth` | frames that may wait for the display; with that many waiting, the command processor waits at the next flip (no frame is dropped) |
+| `ps4_gpu_screen_set_gamma` | the presenter's post-processing gamma (`sceVideoOutAdjustColor`, as shadPS4) |
+| `ps4_gpu_screen_destroy`, `ps4_gpu_destroy` | the present thread stops; flips not reached and frames not shown run `on_reached` / `on_done` once; then the presenter and Liverpool go |
+
+`tests/vk_renderer_android_test` drives the backend only through `ps4_gpu.h` and
+`ps4_vk_set_window`, with the rest of the runtime stood in for and the runtime's own pacing
+sources linked in: an `EVENT_WRITE_EOP` command buffer in guest memory (fence and end-of-pipe
+interrupt), a `RELEASE_MEM` on compute queue slot 3, pipe 2 (label, the pipe's interrupt, read
+pointer advanced past the packet), and a flip queued behind a command buffer that waits
+(`WAIT_REG_MEM`) for a label: the flip is not reached for 300 ms while the wait holds, then
+reached and done once the test writes the label, the 1280x720 linear A8R8G8B8 buffer (left half
+red, right half blue) is read back from the 1600x720 window letterboxed (black at x 80 and 1520,
+red at x 165 and 400, blue at x 1200 and 1435), and after `ps4_gpu_destroy` `on_reached` and
+`on_done` have each run once. Galaxy Z Fold7 (Adreno 830): PASS 17 of 17, four runs; `--negative`
+(no interrupts requested, the waited-for label set in advance, a green buffer) fails exactly the
+6 checks it targets (both interrupts, the flip's wait, three colour checks).
+
+Not done: the runtime itself is not linked for Android (its libSceGnmDriver and libSceVideoOut
+reach the backend only through `ps4_gpu.h`, compiled for Android with `-Wall` without
+diagnostics, but not yet run there). The display's refresh rate is not queried: the pacer takes
+60 Hz (`ps4_display_info.hz = 0`), so on a 120 Hz panel a 60 Hz guest flips by the
+`min_duration` wait, not by the display. The renamed Metal side is not compiled here (no macOS
+toolchain on this machine).

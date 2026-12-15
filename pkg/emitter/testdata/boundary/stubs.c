@@ -23,7 +23,7 @@ void ps4_equeue_destroy(void) {}
 void ps4_gnmdriver_destroy(void) {}
 void ps4_keyboard_destroy(void) {}
 void ps4_log_drain_sync(double timeout_s) { (void)timeout_s; }
-void ps4_metal_screen_destroy(void) {}
+void ps4_gpu_screen_destroy(void) {}
 void ps4_sync_destroy(void) {}
 void ps4_vfs_destroy(void) {}
 const char *ps4_vfs_get_app_root(void) { return "."; }

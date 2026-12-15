@@ -1469,7 +1469,7 @@ static struct {
     bool flip_wait = false; // the wait it is suspended at polls a VideoOut flip label
 } g_gfx;
 // Flip-label waits (sceGnmInsertWaitFlipDone): suspensions, waits given up after kFlipWaitLimitMs,
-// and wake-ups of the wait thread by a released label (ps4_gnm_metal_flip_label_released): label
+// and wake-ups of the wait thread by a released label (ps4_gpu_flip_label_released): label
 // releases seen while a flip-label wait was suspended, not resumptions (one release may find the
 // wait still unsatisfied, and the 1 ms poll may resume a wait before the wake-up is counted).
 // The counters are ps4draw::FlipWaits(); read without the CP lock by ps4_gnm_metal_flip_wait_stats.
@@ -1655,7 +1655,7 @@ static void StartGfxWatchdog() {
 
 } // namespace
 
-extern "C" void ps4_gnm_metal_flip_label_released(void) {
+extern "C" void ps4_gpu_flip_label_released(void) {
     if (g_flip_wait_suspended.load(std::memory_order_acquire)) ps4draw::FlipWaits().wakes.fetch_add(1, std::memory_order_relaxed);
     pthread_mutex_lock(&g_wake_mu);
     g_wake_pending = true;
@@ -1683,7 +1683,7 @@ int ps4_gnm_metal_init(GuestContext *ctx) {
     return ps4draw::Init(ctx) ? 0 : -1;
 }
 
-int32_t ps4_gnm_metal_process_compute_packets(GuestContext *ctx, const uint32_t *words, uint32_t size_dw,
+int32_t ps4_gpu_process_compute_packets(GuestContext *ctx, const uint32_t *words, uint32_t size_dw,
                                               uint32_t pipe_id, uint32_t queue_slot, uint32_t *read_ptr,
                                               uint32_t ring_size_dw, uint32_t read_base_dw) {
     if (!ctx || !words || size_dw == 0) return 0;
@@ -1726,12 +1726,12 @@ int32_t ps4_gnm_metal_process_compute_packets(GuestContext *ctx, const uint32_t 
     return q.pending.empty() ? 0 : 1;
 }
 
-void ps4_gnm_metal_reset_compute_queue(uint32_t queue_slot) {
+void ps4_gpu_reset_compute_queue(uint32_t queue_slot) {
     std::scoped_lock lock(g_state.mutex);
     g_cq[queue_slot % kMaxComputeQueues].Reset();
 }
 
-int32_t ps4_gnm_metal_process_command_buffers(GuestContext *ctx, uint32_t count,
+int32_t ps4_gpu_process_command_buffers(GuestContext *ctx, uint32_t count,
                                              const uint64_t *dcb_gpu_addrs, const uint32_t *dcb_sizes_in_bytes,
                                              const uint64_t *ccb_gpu_addrs, const uint32_t *ccb_sizes_in_bytes) {
     if (!ctx || count == 0) return 0;
@@ -1774,7 +1774,7 @@ int32_t ps4_gnm_metal_process_command_buffers(GuestContext *ctx, uint32_t count,
     return 0;
 }
 
-int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t width, uint32_t height, uint32_t pitch,
+int ps4_gpu_present(GuestContext *ctx, uint64_t addr, uint32_t width, uint32_t height, uint32_t pitch,
                           uint32_t tiling_mode, uint32_t pixel_format, void (*on_reached)(void *),
                           void (*on_done)(void *), void *arg) {
     const GuestContext *mem_ctx = ctx && ctx->process_ctx ? ctx->process_ctx : ctx;
@@ -1839,7 +1839,7 @@ extern "C" void ps4_gnm_capture_save_for_quit(double timeout_s) {
     g_state.mutex.unlock();
 }
 
-void ps4_gnm_metal_destroy(void) {
+void ps4_gpu_destroy(void) {
     std::scoped_lock lock(g_state.mutex);
     ps4draw::Shutdown();
 }
@@ -1852,3 +1852,27 @@ extern "C" int ps4_gnm_read_display_cpu(GuestContext *ctx, uint64_t addr, uint32
     return ps4gnm::ReadVideoOutBufferBGRA8(ctx->mem_base, ctx->mem_size, addr, width, height, pitch,
                                            tiling_mode == 0, pixel_format, out_bgra, width * 4) ? 1 : 0;
 }
+
+// The flip ps4_gpu_present did not queue: the buffer is detiled on the CPU (or, in a format the
+// detiler does not read, shown as it is) and handed to the screen. Only the VideoOut submit path
+// calls it, one flip at a time, so the staging buffer needs no lock.
+int ps4_gpu_present_now(GuestContext *ctx, uint64_t addr, uint32_t width, uint32_t height, uint32_t pitch,
+                        uint32_t tiling_mode, uint32_t pixel_format) {
+    if (!ctx || !ctx->mem_base) return -1;
+    static uint8_t *s_buf;
+    static size_t s_buf_size;
+    const size_t need = (size_t)width * height * 4;
+    if (s_buf_size < need) {
+        free(s_buf);
+        s_buf = (uint8_t *)malloc(need);
+        s_buf_size = s_buf ? need : 0;
+    }
+    if (s_buf && ps4_gnm_read_display_cpu(ctx, addr, width, height, pitch, tiling_mode, pixel_format, s_buf)) {
+        return ps4_metal_screen_present_frame(s_buf, (size_t)width * 4, (int)width, (int)height);
+    }
+    return ps4_metal_screen_present_frame(ctx->mem_base + addr, (size_t)pitch * 4, (int)width, (int)height);
+}
+
+// Each ps4_gpu_process_command_buffers call ends with ps4draw::OnSubmit, which commits what the
+// batch encoded: nothing is held back for the end of the guest's frame.
+void ps4_gpu_submit_done(void) {}

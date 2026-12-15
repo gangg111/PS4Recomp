@@ -7,7 +7,7 @@
 
 #include "ps4_gnmdriver.h"
 #include "ps4_videoout.h"
-#include "ps4_gnm_metal.h"
+#include "ps4_gpu.h"
 #include "ps4_equeue.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,7 +178,7 @@ void ps4_gnmdriver_init(GuestContext *ctx) {
 }
 
 void ps4_gnmdriver_destroy(void) {
-    ps4_gnm_metal_destroy();
+    ps4_gpu_destroy();
     pthread_mutex_lock(&g_gnm_mutex);
     memset(g_owners, 0, sizeof(g_owners));
     memset(g_resources, 0, sizeof(g_resources));
@@ -720,7 +720,7 @@ static int gnm_process_ring_span(GuestContext *ctx, GnmComputeQueue *q, uint32_t
     uint64_t addr = q->ring_base_addr + (uint64_t)from_dw * 4u;
     if (addr == 0 || addr >= ctx->mem_size || (uint64_t)size_dw * 4u > ctx->mem_size - addr) return 0;
     const uint32_t *words = (const uint32_t *)(ctx->mem_base + addr);
-    return ps4_gnm_metal_process_compute_packets(ctx, words, size_dw, q->pipe_id, (uint32_t)(q - g_compute_queues), q->read_ptr, q->ring_size_dw, from_dw);
+    return ps4_gpu_process_compute_packets(ctx, words, size_dw, q->pipe_id, (uint32_t)(q - g_compute_queues), q->read_ptr, q->ring_size_dw, from_dw);
 }
 
 void ps4_gnm_dingdong(GuestContext *ctx, uint32_t gnm_vqid, uint32_t next_offs_dw) {
@@ -814,7 +814,7 @@ int32_t sceGnmMapComputeQueue(uint32_t pipe_id, uint32_t queue_id, uint64_t ring
     q->next_offs_dw = 0;
     // drop waiting submissions of the slot's previous mapping before the new one is published
     // (lock order compute -> CP state, as in DingDong)
-    ps4_gnm_metal_reset_compute_queue((uint32_t)slot);
+    ps4_gpu_reset_compute_queue((uint32_t)slot);
     if (read_ptr_addr) *read_ptr_addr = 0;
     pthread_mutex_unlock(&g_gnm_compute_mutex);
 
@@ -836,7 +836,7 @@ int32_t sceGnmUnmapComputeQueue(uint32_t vqueue_id) {
     pthread_mutex_lock(&g_gnm_compute_mutex);
     uint32_t slot = vqueue_id - 1;
     if (slot < (uint32_t)GNM_MAX_COMPUTE_QUEUES && g_compute_queues[slot].in_use) {
-        ps4_gnm_metal_reset_compute_queue(slot);
+        ps4_gpu_reset_compute_queue(slot);
         memset(&g_compute_queues[slot], 0, sizeof(g_compute_queues[slot]));
     }
     pthread_mutex_unlock(&g_gnm_compute_mutex);
@@ -1233,7 +1233,7 @@ static int32_t ps4_gnm_process_command_buffers(GuestContext *ctx, uint32_t count
                                                const uint64_t *dcb_gpu_addrs, const uint32_t *dcb_sizes_in_bytes,
                                                const uint64_t *ccb_gpu_addrs, const uint32_t *ccb_sizes_in_bytes) {
     if (!ctx || count == 0) return ORBIS_GNM_OK;
-    return ps4_gnm_metal_process_command_buffers(ctx, count, dcb_gpu_addrs, dcb_sizes_in_bytes, ccb_gpu_addrs, ccb_sizes_in_bytes);
+    return ps4_gpu_process_command_buffers(ctx, count, dcb_gpu_addrs, dcb_sizes_in_bytes, ccb_gpu_addrs, ccb_sizes_in_bytes);
 }
 
 int32_t sceGnmSubmitCommandBuffers(GuestContext *ctx, uint32_t count,
@@ -1331,6 +1331,7 @@ int32_t sceGnmSubmitDone(void) {
     pthread_mutex_lock(&g_gnm_mutex);
     g_submitted_frames++;
     pthread_mutex_unlock(&g_gnm_mutex);
+    ps4_gpu_submit_done();
     return ORBIS_GNM_OK;
 }
 

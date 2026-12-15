@@ -1,18 +1,10 @@
 #include "ps4_videoout.h"
-#include "ps4_metal_screen.h"
+#include "ps4_gpu.h"
 #include "ps4_vblank_clock.h"
 #include "ps4_kernel_sys.h"
 
-int ps4_gnm_metal_present(GuestContext *ctx, uint64_t addr, uint32_t width, uint32_t height, uint32_t pitch,
-                          uint32_t tiling_mode, uint32_t pixel_format, void (*on_reached)(void *),
-                          void (*on_done)(void *), void *arg);
-int ps4_gnm_read_display_cpu(GuestContext *ctx, uint64_t addr, uint32_t width, uint32_t height, uint32_t pitch,
-                             uint32_t tiling_mode, uint32_t pixel_format, uint8_t *out_bgra);
-// Wakes the command processor's wait thread (ps4_gnm_metal.mm); weak: not every test links it.
-void ps4_gnm_metal_flip_label_released(void) __attribute__((weak));
-// Wakes the Vulkan video core's waits on flip labels (pkg/runtime/vulkan/video_out_port.cpp); weak:
-// only the Vulkan build links it.
-void ps4_vk_flip_label_released(void) __attribute__((weak));
+// Wakes the GPU backend's waits on flip labels (ps4_gpu.h); weak: not every test links a backend.
+void ps4_gpu_flip_label_released(void) __attribute__((weak));
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -179,8 +171,8 @@ int32_t sceVideoOutOpen(int32_t userId, int32_t busType, int32_t index, const vo
 
     ps4_stall_watchdog_arm();
 
-    // Initialize native macOS Metal screen
-    ps4_metal_screen_init(1920, 1080, "PS4Recomp - Native Metal Screen");
+    // The game screen of the GPU backend (ps4_gpu.h)
+    ps4_gpu_screen_init(1920, 1080, "PS4Recomp");
 
     return ret;
 }
@@ -335,7 +327,7 @@ int32_t sceVideoOutSetFlipRate(int32_t handle, int32_t fliprate) {
     pthread_mutex_lock(&vh->mutex);
     if (vh->flipRate != fliprate) fprintf(stderr, "[videoout] SetFlipRate(handle=%d, rate=%d)\n", handle, fliprate);
     vh->flipRate = fliprate;
-    ps4_metal_screen_set_guest_flip_rate(fliprate);
+    ps4_gpu_screen_set_guest_flip_rate(fliprate);
     pthread_mutex_unlock(&vh->mutex);
 
     pthread_mutex_unlock(&g_video_table_mutex);
@@ -411,8 +403,7 @@ static void finish_flip(const PendingFlip *pf) {
         if (released) __atomic_store_n(&vh->labels[vh->prevIndex], 0, __ATOMIC_RELEASE);
         __atomic_store_n(&vh->prevIndex, pf->bufferIndex, __ATOMIC_RELAXED);
         // a command processor waiting for that label continues now, not at its next poll
-        if (released && ps4_gnm_metal_flip_label_released) ps4_gnm_metal_flip_label_released();
-        if (released && ps4_vk_flip_label_released) ps4_vk_flip_label_released();
+        if (released && ps4_gpu_flip_label_released) ps4_gpu_flip_label_released();
         // Event data: low 12 bits of the timestamp, 4-bit flip counter, flip argument above.
         uint64_t time_12b = vh->flipStatus.stime & 0xfffULL;
         uint64_t counter_4b = (uint64_t)(vh->flipStatus.num & 0xfULL);
@@ -506,7 +497,7 @@ int32_t ps4_videoout_submit_flip(GuestContext *ctx, int32_t handle, int32_t buff
     static uint32_t s_rejected_handle, s_rejected_index;
     if (__atomic_exchange_n(&s_last_mode, flipMode, __ATOMIC_RELAXED) != flipMode)
         fprintf(stderr, "[videoout] SubmitFlip flip mode %u\n", flipMode);
-    ps4_metal_screen_set_guest_flip_mode((int)flipMode);
+    ps4_gpu_screen_set_guest_flip_mode((int)flipMode);
     __atomic_fetch_add(&g_ps4_videoout_flip_count, 1, __ATOMIC_RELAXED);
     pthread_mutex_lock(&g_video_table_mutex);
     VideoOutHandle *vh = find_video_handle_locked(handle);
@@ -536,7 +527,7 @@ int32_t ps4_videoout_submit_flip(GuestContext *ctx, int32_t handle, int32_t buff
     pthread_mutex_unlock(&vh->mutex);
     pthread_mutex_unlock(&g_video_table_mutex);
 
-    if (set_buffers > 0) ps4_metal_screen_set_hold_depth(set_buffers);
+    if (set_buffers > 0) ps4_gpu_screen_set_hold_depth(set_buffers);
 
     PendingFlip *pf = (PendingFlip *)malloc(sizeof(PendingFlip));
     if (pf) {
@@ -557,27 +548,13 @@ int32_t ps4_videoout_submit_flip(GuestContext *ctx, int32_t handle, int32_t buff
         if ((s_presents++ % 300) == 0)
             fprintf(stderr, "[videoout] Presenting frame %lld (buffer %d, %dx%d, tmode %d, fmt 0x%x)\n", (long long)flipArg,
                     bufferIndex, width, height, attr.tmode, (unsigned)attr.format);
-        // GPU-rendered display buffer: present straight from the Metal render target.
-        if (pf && ps4_gnm_metal_present(ctx, guest_buf_vaddr, (uint32_t)width, (uint32_t)height, pitch_px,
-                                        (uint32_t)attr.tmode, (uint32_t)attr.format, lock_flip_label, complete_flip,
-                                        pf)) {
+        // Queued behind the frame's GPU work; otherwise presented from guest memory now.
+        if (pf && ps4_gpu_present(ctx, guest_buf_vaddr, (uint32_t)width, (uint32_t)height, pitch_px,
+                                  (uint32_t)attr.tmode, (uint32_t)attr.format, lock_flip_label, complete_flip, pf)) {
             queued = 1;
         } else {
-            // Otherwise detile the guest memory on the CPU.
-            static uint8_t *s_buf;
-            static size_t s_buf_size;
-            size_t need = (size_t)width * height * 4;
-            if (s_buf_size < need) {
-                free(s_buf);
-                s_buf = (uint8_t *)malloc(need);
-                s_buf_size = s_buf ? need : 0;
-            }
-            if (s_buf && ps4_gnm_read_display_cpu(ctx, guest_buf_vaddr, (uint32_t)width, (uint32_t)height, pitch_px,
-                                                  (uint32_t)attr.tmode, (uint32_t)attr.format, s_buf)) {
-                ps4_metal_screen_present_frame(s_buf, (size_t)width * 4, width, height);
-            } else {
-                ps4_metal_screen_present_frame(ctx->mem_base + guest_buf_vaddr, (size_t)pitch_px * 4, width, height);
-            }
+            ps4_gpu_present_now(ctx, guest_buf_vaddr, (uint32_t)width, (uint32_t)height, pitch_px,
+                                (uint32_t)attr.tmode, (uint32_t)attr.format);
         }
     }
     if (!queued) {
@@ -1143,7 +1120,7 @@ void shim_sceVideoOutAdjustColor_(GuestContext *ctx) {
     const OrbisVideoOutColorSettings *s = (const OrbisVideoOutColorSettings *)(ctx->mem_base + guest);
     fprintf(stderr, "[videoout] AdjustColor(handle=%d, gamma=%.3f %.3f %.3f)\n", handle, s->gamma[0], s->gamma[1],
             s->gamma[2]);
-    ps4_metal_screen_set_gamma(s->gamma[0]);
+    ps4_gpu_screen_set_gamma(s->gamma[0]);
     ctx->rax = 0;
     SHIM_RETURN();
 }
