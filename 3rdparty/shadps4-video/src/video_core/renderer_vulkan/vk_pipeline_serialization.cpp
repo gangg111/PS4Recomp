@@ -423,24 +423,21 @@ bool Gcn::FetchShaderData::Deserialize(Serialization::Archive& ar) {
     return true;
 }
 
+// ps4recomp: gcn-recompiler's SRT walker is a bytecode program (RunSrtProgram), not x86 code
+// (docs/shadps4-video-custom-patches.md, "SRT program in the pipeline cache").
 void PersistentSrtInfo::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer srt{ar};
 
-    srt.Write(this, sizeof(*this));
-    if (walker_func_size) {
-        srt.Write(reinterpret_cast<void*>(walker_func), walker_func_size);
-    }
+    srt.Write(flattened_bufsize_dw);
+    srt.Write(program);
 }
 
 bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader srt{ar};
 
-    srt.Read(this, sizeof(*this));
-
-    if (walker_func_size) {
-        walker_func = RegisterWalkerCode(ar.CurrPtr(), walker_func_size);
-        ar.Advance(walker_func_size);
-    }
+    srt.Read(flattened_bufsize_dw);
+    program.clear(); // Reader appends to a vector.
+    srt.Read(program);
 
     return true;
 }

@@ -119,9 +119,8 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 - **File access** (done): shadPS4's `io_file` and `path_util` now live in gcn-recompiler
   (patch 6.37) and serve both trees. The runtime must call `Common::FS::SetUserDir` with the
   app's data directory before the video core starts (pipeline cache, shader dumps).
-- **SRT walker**: the video core serialises shadPS4's x86 walker code (`walker_func`,
-  `vk_pipeline_serialization.cpp`); gcn-recompiler replaced it with the `RunSrtProgram`
-  bytecode, which the pipeline cache must serialise instead.
+- **SRT walker** (done, not run): the pipeline cache stores gcn-recompiler's SRT bytecode. The
+  four image-variant members of gcn-recompiler's `Info` are not stored; the cache stays off.
 - **Fault context** (done): `common/signal_context.cpp` reads the PC and the ESR on Linux
   ARM64; verified with real faults on the Fold7.
 - **Logging and asserts** (done): gcn-recompiler's `VLog` and assert handlers serve both trees;
