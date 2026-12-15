@@ -122,9 +122,8 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 - **SRT walker**: the video core serialises shadPS4's x86 walker code (`walker_func`,
   `vk_pipeline_serialization.cpp`); gcn-recompiler replaced it with the `RunSrtProgram`
   bytecode, which the pipeline cache must serialise instead.
-- **Fault context**: `common/signal_context.cpp` reads the faulting PC and the write flag only
-  for x86-64 and Apple ARM64. Linux ARM64 keeps the ESR in an `esr_context` record in
-  `uc_mcontext.__reserved` (write: WnR, bit 6).
+- **Fault context** (done): `common/signal_context.cpp` reads the PC and the ESR on Linux
+  ARM64; verified with real faults on the Fold7.
 - **Logging and asserts** (done): gcn-recompiler's `VLog` and assert handlers serve both trees;
   the video core's spdlog logging and its emulator-bound assert handler are not built.
 - `common/elf_info.h` includes `"bit_field.h"` relative to its directory, which now resolves

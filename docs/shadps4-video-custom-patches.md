@@ -44,3 +44,19 @@ carries a `ps4recomp:` comment that names the entry here.
   setters for the host. Shader dumps follow `gcn_set_dump_dir`. RenderDoc is always off
   (`renderdoc.cpp` is not built). Tested by `tests/vk_settings_android_test`.
 
+#### Linux ARM64 fault context
+
+- **Files**: `src/common/signal_context.cpp` (`GetRip`, `IsWriteError`, `IsExecuteError`, new
+  `GetEsr`).
+- **Why**: the page tracker (`page_manager.cpp`) asks whether a fault on a protected guest page
+  was a write. shadPS4 answers for Windows, x86-64 and Apple ARM64 only.
+- **Change**: on Linux ARM64 the PC is `uc_mcontext.pc`, and the syndrome is the ESR the kernel
+  stores in an `esr_context` record in `uc_mcontext.__reserved`. A write is a data abort with WnR
+  set and CM clear, as in the kernel's `is_write_abort()`: cache maintenance (`dc civac`) reports
+  WnR = 1 but does not write. An execute fault is exception class 0x20. A fault without an ESR
+  record asserts, because a write taken for a read would leave the page protected.
+- **Test**: `tests/signal_context_android_test` on the Galaxy Z Fold7 with real faults (read of a
+  PROT_NONE page, write to a PROT_READ page, `dc civac` on a PROT_NONE page, jump into a
+  non-executable page): passes three times in a row; with `--negative` it fails. Built without
+  the CM check, it reports the `dc civac` fault as a write and fails.
+
