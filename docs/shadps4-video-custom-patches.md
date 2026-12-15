@@ -41,8 +41,9 @@ carries a `ps4recomp:` comment that names the entry here.
   callback of `gcn_set_log_callback`), and its asserts throw `GcnShim::CompileError` like the
   recompiler's: one that nothing catches ends the process, as shadPS4's assert does. The
   settings header gives the 27 settings the video core reads, with shadPS4's defaults and
-  setters for the host. Shader dumps follow `gcn_set_dump_dir`. RenderDoc is always off
-  (`renderdoc.cpp` is not built). Tested by `tests/vk_settings_android_test`.
+  setters for the host. Shader dumps follow `gcn_set_dump_dir`. RenderDoc is never loaded by
+  the renderer (`IsRenderdocEnabled` is false); `renderdoc.cpp` is built and attaches only to a
+  RenderDoc layer already in the process. Tested by `tests/vk_settings_android_test`.
 
 #### Linux ARM64 fault context
 
@@ -218,5 +219,21 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Unchanged**: addresses used as integers (cache keys, page tracking, `CopyBuffer` and
   `FillBuffer` arguments), and `TryWriteBacking` calls, whose pointer argument is a guest address
   the memory facade resolves.
+- **Correction** (found while writing `tests/vk_renderer_android_test`, which checks the
+  end-of-pipe fence): `EVENT_WRITE_EOP` and
+  `EVENT_WRITE_EOS` hand their fence address to a writer that calls `TryWriteBacking`, so after
+  the accessors were translated the fence went to `mem_base` twice. `SignalFence` of both
+  packets (`pm4_cmds.h`) now passes the guest address, and the two writers in `liverpool.cpp` take
+  a `VAddr` and give `TryWriteBacking` the guest address as shadPS4 does. `RELEASE_MEM` writes
+  through the translated pointer and was right.
 - **Test**: `tests/guest_address_android_test` on the Fold7 (the packet accessors and
   `GetParams` over guest memory at a random host address); `--negative` (identity mapping) fails.
+
+#### RenderDoc header
+
+- **New**: `externals/renderdoc/renderdoc_app.h`, RenderDoc's in-application API header (MIT,
+  Baldur Karlsson), copied unchanged from shadPS4's `externals/renderdoc` at `32021e41bc52`
+  (SHA-256 `0ab27bfa81235ebfc8f4c48111399ea81477eb4f77665e6209c9247daee91b94`).
+- **Why**: `video_core/renderdoc.cpp` defines the capture and screenshot request functions the
+  command processor and the presenter call; it needs the header to compile, and it has an
+  Android branch (`libVkLayer_GLES_RenderDoc.so`). It was left out of the build before.

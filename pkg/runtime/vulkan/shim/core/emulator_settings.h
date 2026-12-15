@@ -82,7 +82,8 @@ public:
         vk_guest_markers = v;
     }
 
-    // RenderDoc integration (video_core/renderdoc.cpp) is not built on Android.
+    // RenderDoc is not loaded by the renderer; video_core/renderdoc.cpp only attaches to a
+    // RenderDoc layer already loaded into the process, once LoadRenderDoc is called.
     constexpr bool IsRenderdocEnabled() const {
         return false;
     }

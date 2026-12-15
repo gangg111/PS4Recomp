@@ -467,7 +467,9 @@ struct PM4CmdEventWriteEop {
     }
 
     void SignalFence(auto&& write_mem, auto&& signal_irq) const {
-        u32* address = Address<u32>();
+        // ps4recomp: write_mem gets the guest address (Core::Memory::TryWriteBacking resolves it),
+        // not the pointer Address() gives.
+        const VAddr address = address_lo | u64(address_hi) << 32;
         switch (data_sel.Value()) {
         case DataSelect::None: {
             break;
@@ -801,7 +803,7 @@ struct PM4CmdEventWriteEos {
         const auto cmd = command.Value();
         switch (cmd) {
         case Command::SignalFence: {
-            write_mem(Address(), DataDWord(), sizeof(u32));
+            write_mem(Address<VAddr>(), DataDWord(), sizeof(u32)); // ps4recomp: guest address
             break;
         }
         case Command::GdsStore: {

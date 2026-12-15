@@ -107,6 +107,74 @@ SpirvScan ScanSpirv(std::span<const uint32_t> code) {
     return scan;
 }
 
+namespace {
+
+bool MakeTessEvalPull(const std::string& patch_msl, std::string& out, std::string& err) {
+    out = patch_msl;
+    const size_t attr = out.find("[[ patch(");
+    const size_t vertex = attr == std::string::npos ? attr : out.find("]] vertex ", attr);
+    if (vertex == std::string::npos) {
+        err = "TessEval vertex function without a patch attribute";
+        return false;
+    }
+    out.erase(attr, vertex + std::strlen("]] ") - attr);
+    const size_t entry = out.find(" main0(", attr);
+    if (entry == std::string::npos) {
+        err = "TessEval entry point missing";
+        return false;
+    }
+    const size_t args_begin = entry + std::strlen(" main0(");
+    const size_t args_end = out.find(")\n{\n", args_begin);
+    if (args_end == std::string::npos) {
+        err = "TessEval entry point arguments not found";
+        return false;
+    }
+    std::string args = out.substr(args_begin, args_end - args_begin);
+    if (args.find("[[vertex_id]]") != std::string::npos) {
+        err = "TessEval entry point already reads [[vertex_id]]";
+        return false;
+    }
+    std::string locals = "    const float4 spvTessPoint = spvTessDomain[spvTessVertex];\n";
+    const char* const builtins[] = {" [[position_in_patch]]", " [[patch_id]]"};
+    for (const char* builtin : builtins) {
+        const size_t at = args.find(builtin);
+        if (at == std::string::npos) {
+            continue;
+        }
+        const size_t sep = args.rfind(", ", at);
+        const size_t decl = sep == std::string::npos ? 0 : sep + 2;
+        const std::string declaration = args.substr(decl, at - decl); // "type name"
+        const size_t space = declaration.find(' ');
+        const std::string type = declaration.substr(0, space);
+        const std::string name = space == std::string::npos ? "" : declaration.substr(space + 1);
+        if (type == "float3") {
+            locals += "    float3 " + name + " = spvTessPoint.xyz;\n";
+        } else if (type == "float2") {
+            locals += "    float2 " + name + " = spvTessPoint.xy;\n";
+        } else if (type == "uint") {
+            locals += "    uint " + name + " = as_type<uint>(spvTessPoint.w);\n";
+        } else {
+            err = "unexpected TessEval domain argument: " + declaration;
+            return false;
+        }
+        // the argument and one separator next to it
+        size_t from = decl, to = at + std::strlen(builtin);
+        if (sep != std::string::npos) {
+            from = sep;
+        } else if (args.compare(to, 2, ", ") == 0) {
+            to += 2;
+        }
+        args.erase(from, to - from);
+    }
+    args += std::string(args.empty() ? "" : ", ") + "const device float4* spvTessDomain [[buffer(" +
+            std::to_string(GCN_TESS_DOMAIN_BUFFER_SLOT) + ")]], uint spvTessVertex [[vertex_id]]";
+    out.replace(args_begin, args_end - args_begin, args);
+    out.insert(args_begin + args.size() + std::strlen(")\n{\n"), locals);
+    return true;
+}
+
+} // namespace
+
 #ifdef GCN_HAVE_MSL
 namespace {
 
@@ -285,70 +353,6 @@ static void KeepBallotsInPlace(std::string& msl, bool fragment) {
                            "        (simd_vote::vote_t)simd_ballot(value && spvHelper));"
                          : "volatile bool spvBallotValue = value;\n"
                            "    simd_vote vote = simd_ballot(spvBallotValue);");
-}
-
-static bool MakeTessEvalPull(const std::string& patch_msl, std::string& out, std::string& err) {
-    out = patch_msl;
-    const size_t attr = out.find("[[ patch(");
-    const size_t vertex = attr == std::string::npos ? attr : out.find("]] vertex ", attr);
-    if (vertex == std::string::npos) {
-        err = "TessEval vertex function without a patch attribute";
-        return false;
-    }
-    out.erase(attr, vertex + std::strlen("]] ") - attr);
-    const size_t entry = out.find(" main0(", attr);
-    if (entry == std::string::npos) {
-        err = "TessEval entry point missing";
-        return false;
-    }
-    const size_t args_begin = entry + std::strlen(" main0(");
-    const size_t args_end = out.find(")\n{\n", args_begin);
-    if (args_end == std::string::npos) {
-        err = "TessEval entry point arguments not found";
-        return false;
-    }
-    std::string args = out.substr(args_begin, args_end - args_begin);
-    if (args.find("[[vertex_id]]") != std::string::npos) {
-        err = "TessEval entry point already reads [[vertex_id]]";
-        return false;
-    }
-    std::string locals = "    const float4 spvTessPoint = spvTessDomain[spvTessVertex];\n";
-    const char* const builtins[] = {" [[position_in_patch]]", " [[patch_id]]"};
-    for (const char* builtin : builtins) {
-        const size_t at = args.find(builtin);
-        if (at == std::string::npos) {
-            continue;
-        }
-        const size_t sep = args.rfind(", ", at);
-        const size_t decl = sep == std::string::npos ? 0 : sep + 2;
-        const std::string declaration = args.substr(decl, at - decl); // "type name"
-        const size_t space = declaration.find(' ');
-        const std::string type = declaration.substr(0, space);
-        const std::string name = space == std::string::npos ? "" : declaration.substr(space + 1);
-        if (type == "float3") {
-            locals += "    float3 " + name + " = spvTessPoint.xyz;\n";
-        } else if (type == "float2") {
-            locals += "    float2 " + name + " = spvTessPoint.xy;\n";
-        } else if (type == "uint") {
-            locals += "    uint " + name + " = as_type<uint>(spvTessPoint.w);\n";
-        } else {
-            err = "unexpected TessEval domain argument: " + declaration;
-            return false;
-        }
-        // the argument and one separator next to it
-        size_t from = decl, to = at + std::strlen(builtin);
-        if (sep != std::string::npos) {
-            from = sep;
-        } else if (args.compare(to, 2, ", ") == 0) {
-            to += 2;
-        }
-        args.erase(from, to - from);
-    }
-    args += std::string(args.empty() ? "" : ", ") + "const device float4* spvTessDomain [[buffer(" +
-            std::to_string(GCN_TESS_DOMAIN_BUFFER_SLOT) + ")]], uint spvTessVertex [[vertex_id]]";
-    out.replace(args_begin, args_end - args_begin, args);
-    out.insert(args_begin + args.size() + std::strlen(")\n{\n"), locals);
-    return true;
 }
 
 bool HasOp(const std::vector<uint32_t>& spirv, uint32_t op) {

@@ -2,8 +2,9 @@
 
 Status 2026-12-15. Variant B of `SCOPING_ANDROID_VULKAN.md`: the Metal renderer is not
 rewritten; shadPS4's Vulkan video core (Liverpool PM4 processor, `renderer_vulkan`, buffer and
-texture caches, page tracking) runs under the runtime on Android. Nothing is integrated yet;
-this file records the decisions and the measurements behind them.
+texture caches, page tracking) runs under the runtime on Android. The renderer builds and runs on
+the device's GPU (see "Linking"); it is not yet called by the runtime. This file records the
+decisions and the measurements behind them.
 
 #### Source
 
@@ -32,8 +33,8 @@ Pinned sources (the submodule commits of `32021e4`), with the SHA-256 of the Git
 fmt, magic_enum, sirit and SPIRV-Headers come from `3rdparty/gcn-recompiler/externals`.
 Which video core file needs which extra library: abseil (`texture_cache.h`), miniz
 (`cache_storage.cpp`, the pipeline cache), Boost.ICL and Boost.Pool (`buffer_cache/range_set.h`),
-tracy (`vk_instance.h`), stb_image_write (presenter screenshots). `renderdoc.cpp` is a debugging
-aid and stays out of the build. Dear ImGui is no longer needed: the presenter does not use it
+tracy (`vk_instance.h`), stb_image_write (presenter screenshots), RenderDoc's API header
+(`renderdoc.cpp`; vendored in `3rdparty/shadps4-video/externals/renderdoc`). Dear ImGui is no longer needed: the presenter does not use it
 (see "Census of the vendored tree"), and only the unbuilt `videoout/driver.cpp` includes it.
 
 #### Guest addresses are not host addresses
@@ -156,7 +157,7 @@ NDK's `glslc` (same list and defines as `host_shaders/CMakeLists.txt`).
   `67f4cdd9ca930c9c1e130af4a437c7fc98fab77a2846fc2d2a14b4943831f8ef`): 6 fail.
   `vk_instance.cpp`, `vk_platform.cpp`, `vk_presenter.cpp` and `vk_swapchain.cpp` include
   `sdl_window.h` (SDL3); `cache_storage.cpp` needs miniz's CMake-generated `miniz_export.h`;
-  `renderdoc.cpp` needs the RenderDoc header and stays out of the build.
+  `renderdoc.cpp` needs the RenderDoc header (since vendored, see "Linking").
 
 The renderer is built with r29. The C runtime and its device tests build with r29 too:
 `tests/vdec_android_test` and `tests/audioout_android_test` built with r29 pass on the Fold7
@@ -176,8 +177,8 @@ class over `ANativeWindow`, with an Android window system type creating the surf
 
 `3rdparty/shadps4-video` compiled alone (NDK r29, shim, the tree, gcn-recompiler's `src`):
 26 of 54 sources at first; 0 of 46 now (shadPS4's GNM and video out HLE are not counted: the
-runtime implements both libraries). This is a syntax check of each source, not a link: the
-renderer is not yet linked with the runtime or run. The groups, each a piece of work:
+runtime implements both libraries). The groups, each a piece of work (the build and the device
+test are in "Linking"):
 
 - **Signals** (done): see "Fault handler ownership".
 - **Memory** (done): `core/memory.h`, see "Host view of guest memory".
@@ -213,3 +214,58 @@ renderer is not yet linked with the runtime or run. The groups, each a piece of 
   address is (see "Guest addresses are not host addresses").
 - **Include paths** (done): `common/elf_info.h` includes from `common/`.
 
+#### Linking
+
+`pkg/runtime/vulkan/CMakeLists.txt` builds the renderer for arm64-v8a with NDK r29 (Ninja,
+CMake 3.22 or newer; about 30 s for a full build here) as static libraries: `ps4_vk_video` (the
+video core with `renderdoc.cpp`, the shim, `gpu_interrupts.cpp`, `video_out_port.cpp`; host
+shaders compiled by `scripts/gen-shadps4-host-shaders.py` with the NDK's `glslc`),
+`gcn_recompiler` (its own CMake build with `GCN_BUILD_MSL=OFF`, gcn-recompiler patch 6.39),
+abseil's `flat_hash_map` and `flat_hash_set` (abseil's CMake build, as shadPS4 links it), xxHash
+and miniz. System libraries: `vulkan`, `android`, `log`.
+
+    cmake -G Ninja -S pkg/runtime/vulkan -B <build> -DPS4_VK_TESTS=ON \
+      -DCMAKE_TOOLCHAIN_FILE=<ndk>/build/cmake/android.toolchain.cmake \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DCMAKE_BUILD_TYPE=Release
+    cmake --build <build>
+
+What the renderer takes from the runtime, all of it linked in a test program against the
+libraries (every other symbol resolves inside them):
+
+| Symbol | Runtime source | Use |
+|---|---|---|
+| `ps4_guest_memory_base` | `core/ps4_guest_fault.c` | guest view (`FromGuestAddress`, faults) |
+| `ps4_guest_backing` | `kernel/memory/ps4_direct_mem.c` | memory facade reads and writes |
+| `recomp_vm_unmapped_ranges` | `core/recomp_runtime.c` | facade's range clamp (1 GiB and up) |
+| `ps4_gnm_signal_interrupt` | `modules/libSceGnmDriver/ps4_gnmdriver.c` | GPU interrupts |
+| `ps4_videoout_is_flip_label` | `modules/libSceVideoOut/ps4_videoout.c` | flip label waits |
+| `sceKernelIsNeoMode` | `modules/libkernel/ps4_kernel_sys.c` | PS4 Pro mode |
+| `sceKernelReadTsc`, `sceKernelGetTscFrequency` | `modules/libkernel/ps4_kernel_time.c` | guest clock |
+| `sceGnmGetGpuCoreClockFrequency` | `modules/libSceGnmDriver/ps4_gnmdriver.c` | GPU clock |
+| `stbi_write_png_to_func` | `modules/libSceJpegEnc/ps4_jpegenc.c` (stb) | presenter screenshots |
+
+The renderer gives the runtime `ps4_vk_connect_gpu_interrupts`, `ps4_vk_flip_label_released`
+(weak in `ps4_videoout.c`) and `ps4_guest_fault_hook`. Starting it, in this order:
+`Common::FS::SetUserDir`, `ps4_vk_connect_gpu_interrupts`, `AmdGpu::Liverpool`,
+`Liverpool::SetVoPort(&RuntimeVoPort())`, `Vulkan::Presenter(window, liverpool)`; a frame is
+prepared on the command processor thread (`Liverpool::SendCommand`) and presented from another,
+as shadPS4's video out driver does.
+
+`tests/vk_renderer_android_test` (built with `-DPS4_VK_TESTS=ON`) runs that on the device's GPU,
+with the runtime's interface stood in for (guest memory is an anonymous mapping) and a window
+from `AImageReader`, whose images it reads back: a graphics command buffer with
+`EVENT_WRITE_EOP` writes its 64-bit fence to guest memory and raises the end-of-pipe interrupt,
+and a 1280x720 linear A8R8G8B8 video out buffer in guest memory (left half red, right half blue)
+is presented into a 1600x720 window: black bars at x 0..160 and 1440..1600, red and blue
+between. Galaxy Z Fold7 (Adreno 830): PASS 3 of 3; `--negative` (no interrupt requested, a green
+buffer) fails 4 checks. The renderer logs `Failed to query layer properties: Success` at
+startup: shadPS4's message when the device has no instance layers, as Android without a
+debugging layer has; it then runs without layers.
+
+Writing the test showed the end-of-pipe and end-of-shader fences going to `mem_base` twice (read
+in the code, before the first run; the test's fence check covers the end-of-pipe one): their
+packets now give the fence writer the guest address (`docs/shadps4-video-custom-patches.md`,
+"Guest addresses").
+
+Not done: the runtime does not call the renderer yet (its GNM submit and video out flip go to
+the Metal path), and the runtime itself is not linked for Android.

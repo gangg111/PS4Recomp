@@ -563,3 +563,17 @@ Hogwarts Legacy binds 1x1 RGBA8 T#s to depth-compare instructions. No authoritat
 - **Test**: `tests/guest_address_android_test` (Fold7, NDK r29) builds a program with its binary
   info in guest memory at a random host address and checks the code span, length and hash.
   `api/gcn_recompiler.cpp` compiles with NDK r29; the macOS build was not compiled.
+
+### 6.39 Build without the Metal helper (`GCN_BUILD_MSL=OFF`)
+
+- **Files**: `api/gcn_msl.cpp`.
+- **Rationale**: The Android build compiles the library without SPIRV-Cross. `MakeTessEvalPull`,
+  called by the tessellation pipeline outside the `GCN_HAVE_MSL` block, was defined inside it,
+  so the library did not compile with `GCN_BUILD_MSL=OFF`.
+- **Change**: `MakeTessEvalPull` (text processing of generated MSL, no SPIRV-Cross) moved, unchanged,
+  before the `GCN_HAVE_MSL` block into an anonymous namespace of `GcnMsl`. With MSL on the
+  function is the same; with it off the tessellation pipeline still fails earlier, at
+  `GcnMsl::Convert` ("built without SPIRV-Cross").
+- **Test**: `pkg/runtime/vulkan/CMakeLists.txt` builds the library with NDK r29 and
+  `GCN_BUILD_MSL=OFF`; `gcn_msl.cpp` with `GCN_HAVE_MSL=1` passes an NDK syntax check against
+  `3rdparty/spirv-cross`. The macOS build was not compiled.

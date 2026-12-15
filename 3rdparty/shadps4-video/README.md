@@ -19,6 +19,9 @@ Files copied, unchanged in the import commit:
 - `src/common/**`: the 55 files the above include (directly or through other `common` files),
   with the `.cpp` of each such header.
 
+Added later from the same commit: `externals/renderdoc/renderdoc_app.h`, RenderDoc's API header
+(MIT), which `src/video_core/renderdoc.cpp` includes.
+
 Removed after the import, so that each file exists once in a program that links both trees
 (two different `AmdGpu::Image` or `Common::FS::IOFile` classes would break the one-definition
 rule): the 26 files `3rdparty/gcn-recompiler/src` also has, under the same paths. 19 are
