@@ -1,0 +1,304 @@
+instance.api=1.4.0
+device.name=Adreno (TM) 830
+device.api=1.3.284
+device.driver=0x80320040 vendor=0x5143 id=0x44050001
+ext.count=171
+ext.VK_EXT_external_memory_host=0
+ext.VK_EXT_provoking_vertex=1
+ext.VK_EXT_extended_dynamic_state3=0
+ext.VK_EXT_vertex_input_dynamic_state=1
+ext.VK_EXT_descriptor_indexing=1
+ext.VK_KHR_shader_atomic_int64=1
+ext.VK_EXT_shader_atomic_float=1
+ext.VK_EXT_custom_border_color=1
+ext.VK_EXT_depth_clip_control=1
+ext.VK_EXT_depth_clip_enable=1
+ext.VK_EXT_robustness2=1
+ext.VK_KHR_dynamic_rendering=1
+ext.VK_EXT_graphics_pipeline_library=0
+ext.VK_EXT_primitive_topology_list_restart=1
+ext.VK_KHR_maintenance4=1
+ext.VK_KHR_maintenance5=1
+ext.VK_EXT_shader_stencil_export=1
+ext.VK_EXT_transform_feedback=1
+ext.VK_KHR_push_descriptor=1
+ext.VK_EXT_color_write_enable=1
+extall=VK_KHR_incremental_present
+extall=VK_EXT_present_mode_fifo_latest_ready
+extall=VK_EXT_hdr_metadata
+extall=VK_KHR_shared_presentable_image
+extall=VK_GOOGLE_display_timing
+extall=VK_EXT_present_timing
+extall=VK_KHR_present_id
+extall=VK_KHR_present_id2
+extall=VK_KHR_present_wait2
+extall=VK_EXT_image_compression_control_swapchain
+extall=VK_EXT_swapchain_maintenance1
+extall=VK_KHR_swapchain_maintenance1
+extall=VK_KHR_swapchain_mutable_format
+extall=VK_EXT_depth_range_unrestricted
+extall=VK_EXT_subgroup_size_control
+extall=VK_KHR_ray_tracing_maintenance1
+extall=VK_KHR_external_memory
+extall=VK_EXT_pipeline_creation_feedback
+extall=VK_KHR_shader_float16_int8
+extall=VK_EXT_multisampled_render_to_single_sampled
+extall=VK_KHR_get_memory_requirements2
+extall=VK_KHR_copy_commands2
+extall=VK_KHR_deferred_host_operations
+extall=VK_KHR_spirv_1_4
+extall=VK_EXT_fragment_density_map
+extall=VK_KHR_external_semaphore_fd
+extall=VK_QCOM_render_pass_store_ops
+extall=VK_EXT_astc_decode_mode
+extall=VK_KHR_index_type_uint8
+extall=VK_EXT_conservative_rasterization
+extall=VK_EXT_shader_stencil_export
+extall=VK_KHR_calibrated_timestamps
+extall=VK_KHR_external_memory_fd
+extall=VK_QCOM_render_pass_shader_resolve
+extall=VK_KHR_maintenance1
+extall=VK_KHR_maintenance2
+extall=VK_KHR_maintenance3
+extall=VK_KHR_maintenance4
+extall=VK_KHR_maintenance5
+extall=VK_KHR_maintenance6
+extall=VK_KHR_separate_depth_stencil_layouts
+extall=VK_EXT_image_robustness
+extall=VK_EXT_calibrated_timestamps
+extall=VK_KHR_buffer_device_address
+extall=VK_EXT_extended_dynamic_state
+extall=VK_EXT_queue_family_foreign
+extall=VK_KHR_shader_quad_control
+extall=VK_EXT_image_view_min_lod
+extall=VK_ANDROID_external_format_resolve
+extall=VK_QCOM_ycbcr_degamma
+extall=VK_KHR_bind_memory2
+extall=VK_EXT_pipeline_protected_access
+extall=VK_KHR_external_semaphore
+extall=VK_KHR_shader_terminate_invocation
+extall=VK_QCOM_fragment_density_map_offset
+extall=VK_EXT_scalar_block_layout
+extall=VK_KHR_map_memory2
+extall=VK_EXT_load_store_op_none
+extall=VK_KHR_load_store_op_none
+extall=VK_KHR_shader_maximal_reconvergence
+extall=VK_KHR_sampler_ycbcr_conversion
+extall=VK_EXT_vertex_attribute_divisor
+extall=VK_KHR_variable_pointers
+extall=VK_QCOM_multiview_per_view_viewports
+extall=VK_KHR_ray_query
+extall=VK_EXT_primitives_generated_query
+extall=VK_KHR_push_descriptor
+extall=VK_KHR_timeline_semaphore
+extall=VK_EXT_device_memory_report
+extall=VK_KHR_shader_subgroup_rotate
+extall=VK_KHR_imageless_framebuffer
+extall=VK_KHR_device_group
+extall=VK_EXT_device_fault
+extall=VK_KHR_relaxed_block_layout
+extall=VK_KHR_shader_expect_assume
+extall=VK_KHR_shader_atomic_int64
+extall=VK_KHR_external_fence
+extall=VK_KHR_shader_non_semantic_info
+extall=VK_EXT_shader_atomic_float
+extall=VK_EXT_custom_border_color
+extall=VK_EXT_host_query_reset
+extall=VK_EXT_index_type_uint8
+extall=VK_KHR_multiview
+extall=VK_KHR_storage_buffer_storage_class
+extall=VK_EXT_fragment_density_map2
+extall=VK_QCOM_filter_cubic_weights
+extall=VK_KHR_workgroup_memory_explicit_layout
+extall=VK_QCOM_rotated_copy_commands
+extall=VK_KHR_shader_subgroup_extended_types
+extall=VK_EXT_external_memory_acquire_unmodified
+extall=VK_EXT_private_data
+extall=VK_EXT_image_compression_control
+extall=VK_EXT_descriptor_buffer
+extall=VK_EXT_conditional_rendering
+extall=VK_EXT_mutable_descriptor_type
+extall=VK_EXT_pipeline_creation_cache_control
+extall=VK_EXT_robustness2
+extall=VK_KHR_shader_clock
+extall=VK_EXT_shader_module_identifier
+extall=VK_KHR_vertex_attribute_divisor
+extall=VK_EXT_global_priority_query
+extall=VK_EXT_separate_stencil_usage
+extall=VK_EXT_border_color_swizzle
+extall=VK_EXT_vertex_input_dynamic_state
+extall=VK_IMG_filter_cubic
+extall=VK_EXT_filter_cubic
+extall=VK_EXT_shader_subgroup_vote
+extall=VK_EXT_device_address_binding_report
+extall=VK_NV_optical_flow
+extall=VK_QCOM_tile_properties
+extall=VK_KHR_image_format_list
+extall=VK_EXT_sampler_filter_minmax
+extall=VK_KHR_16bit_storage
+extall=VK_EXT_shader_viewport_index_layer
+extall=VK_KHR_pipeline_executable_properties
+extall=VK_EXT_shader_demote_to_helper_invocation
+extall=VK_EXT_color_write_enable
+extall=VK_KHR_dynamic_rendering_local_read
+extall=VK_QCOM_render_pass_transform
+extall=VK_KHR_create_renderpass2
+extall=VK_EXT_shader_image_atomic_int64
+extall=VK_KHR_acceleration_structure
+extall=VK_EXT_depth_clip_control
+extall=VK_EXT_transform_feedback
+extall=VK_EXT_blend_operation_advanced
+extall=VK_EXT_provoking_vertex
+extall=VK_KHR_8bit_storage
+extall=VK_QCOM_multiview_per_view_render_areas
+extall=VK_EXT_inline_uniform_block
+extall=VK_EXT_shader_subgroup_ballot
+extall=VK_KHR_depth_stencil_resolve
+extall=VK_KHR_shader_float_controls
+extall=VK_EXT_texture_compression_astc_hdr
+extall=VK_EXT_global_priority
+extall=VK_EXT_4444_formats
+extall=VK_KHR_shader_draw_parameters
+extall=VK_KHR_vulkan_memory_model
+extall=VK_EXT_descriptor_indexing
+extall=VK_EXT_depth_clip_enable
+extall=VK_KHR_synchronization2
+extall=VK_KHR_shader_integer_dot_product
+extall=VK_EXT_line_rasterization
+extall=VK_KHR_line_rasterization
+extall=VK_QCOM_image_processing
+extall=VK_KHR_shader_float_controls2
+extall=VK_KHR_fragment_shading_rate
+extall=VK_KHR_descriptor_update_template
+extall=VK_KHR_draw_indirect_count
+extall=VK_KHR_driver_properties
+extall=VK_KHR_ray_tracing_position_fetch
+extall=VK_KHR_dynamic_rendering
+extall=VK_KHR_zero_initialize_workgroup_memory
+extall=VK_KHR_uniform_buffer_standard_layout
+extall=VK_EXT_depth_clamp_zero_one
+extall=VK_ANDROID_external_memory_android_hardware_buffer
+extall=VK_EXT_image_2d_view_of_3d
+extall=VK_EXT_extended_dynamic_state2
+extall=VK_KHR_dedicated_allocation
+extall=VK_EXT_texel_buffer_alignment
+extall=VK_EXT_primitive_topology_list_restart
+extall=VK_EXT_rasterization_order_attachment_access
+extall=VK_KHR_shader_subgroup_uniform_control_flow
+extall=VK_EXT_tooling_info
+extall=VK_KHR_format_feature_flags2
+extall=VK_KHR_global_priority
+extall=VK_EXT_sample_locations
+extall=VK_EXT_multi_draw
+extall=VK_KHR_swapchain
+extall=VK_KHR_sampler_mirror_clamp_to_edge
+extall=VK_QCOM_image_processing2
+extall=VK_KHR_external_fence_fd
+feat.geometryShader=1
+feat.tessellationShader=1
+feat.wideLines=1
+feat.largePoints=1
+feat.dualSrcBlend=1
+feat.logicOp=1
+feat.depthClamp=1
+feat.depthBiasClamp=1
+feat.fillModeNonSolid=1
+feat.multiViewport=1
+feat.independentBlend=1
+feat.textureCompressionBC=1
+feat.textureCompressionASTC_LDR=1
+feat.shaderFloat64=0
+feat.shaderInt64=1
+feat.shaderInt16=1
+feat.shaderStorageImageWriteWithoutFormat=1
+feat.shaderStorageImageReadWithoutFormat=1
+feat.vertexPipelineStoresAndAtomics=1
+feat.fragmentStoresAndAtomics=1
+feat.imageCubeArray=1
+feat.sampleRateShading=1
+feat.shaderClipDistance=1
+feat.shaderCullDistance=1
+feat12.shaderBufferInt64Atomics=1
+feat12.shaderSharedInt64Atomics=0
+feat12.shaderFloat16=1
+feat12.shaderInt8=1
+feat12.descriptorIndexing=1
+feat12.descriptorBindingPartiallyBound=1
+feat12.runtimeDescriptorArray=1
+feat12.bufferDeviceAddress=1
+feat12.timelineSemaphore=1
+feat12.scalarBlockLayout=1
+feat12.storageBuffer8BitAccess=1
+feat12.vulkanMemoryModel=1
+limit.maxPushConstantsSize=256
+limit.maxPerStageDescriptorSamplers=16777216
+limit.maxPerStageDescriptorUniformBuffers=16777216
+limit.maxPerStageDescriptorStorageBuffers=16777216
+limit.maxPerStageDescriptorSampledImages=16777216
+limit.maxPerStageDescriptorStorageImages=16777216
+limit.maxPerStageResources=50331648
+limit.maxBoundDescriptorSets=7
+limit.maxVertexInputAttributes=32
+limit.maxColorAttachments=8
+limit.maxComputeSharedMemorySize=32768
+limit.maxComputeWorkGroupInvocations=1024
+limit.maxImageDimension2D=16384
+limit.maxStorageBufferRange=2147483647
+limit.minStorageBufferOffsetAlignment=64
+limit.minUniformBufferOffsetAlignment=256
+limit.lineWidthRange=1.0-127.5
+ext_mem_host.minImportedHostPointerAlignment=0
+fmt.BC1_RGBA_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC2_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC3_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC4_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC5_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC6H_UFLOAT=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.BC7_UNORM=sampled:1 color:0 blend:0 depth:0 storage:0 raw=0x1f401
+fmt.R8G8B8A8_UNORM=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x800ffd83
+fmt.R8G8B8A8_SRGB=sampled:1 color:1 blend:1 depth:0 storage:0 raw=0x1fd81
+fmt.B8G8R8A8_UNORM=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001fd83
+fmt.A2B10G10R10_UNORM=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001fd83
+fmt.B10G11R11_UFLOAT=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001fd83
+fmt.E5B9G9R9_UFLOAT=sampled:1 color:1 blend:1 depth:0 storage:0 raw=0x1fd81
+fmt.R16G16B16A16_SFLOAT=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001fd83
+fmt.R16G16B16A16_UNORM=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001dd83
+fmt.R32G32B32A32_SFLOAT=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001dd87
+fmt.R32_SFLOAT=sampled:1 color:1 blend:1 depth:0 storage:1 raw=0x8001dd87
+fmt.R32_UINT=sampled:1 color:1 blend:0 depth:0 storage:1 raw=0x8001cc87
+fmt.D16_UNORM=sampled:1 color:0 blend:0 depth:1 storage:1 raw=0x8001f603
+fmt.D24_UNORM_S8_UINT=sampled:1 color:0 blend:0 depth:1 storage:0 raw=0x1f601
+fmt.D32_SFLOAT=sampled:1 color:0 blend:0 depth:1 storage:1 raw=0x8001f603
+fmt.D32_SFLOAT_S8_UINT=sampled:1 color:0 blend:0 depth:1 storage:0 raw=0x1c601
+queue.0=flags:0x19f count:3
+queue.1=flags:0x2 count:1
+queue.2=flags:0x8 count:1
+hostimport.ok=0 reason=extension_missing
+memtype.0=flags:0x1 heap:0
+memtype.1=flags:0x1 heap:0
+memtype.2=flags:0x1 heap:0
+memtype.3=flags:0xb heap:0
+memtype.4=flags:0x7 heap:0
+memtype.5=flags:0x7 heap:0
+memtype.6=flags:0xf heap:0
+memtype.7=flags:0x21 heap:1
+memtype.8=flags:0x11 heap:0
+fdmap.opaque_fd_features=0x7
+fdmap.bufbits=0x13 memtype=4
+fdmap.getfd_result=0 fd=10
+fdmap.mmap=ok errno=0 addr=0x6000000000 fixed=1
+fdmap.cpu_to_gpu_to_cpu_mismatched=0
+fdmap.ok=1
+fdmap.cpu.read_gbs=35.25 write_gbs=60.87
+fdmap.wt.host_page=4096
+fdmap.wt.region_mb=16
+fdmap.wt.writes_4k=4096 faults_4k=4096 total_ms=16.89
+fdmap.wt.faults_hostpage=4096 ns_per_fault=2358
+fdmap.wt.guest_pages_per_fault=1
+anon.cpu.read_gbs=34.85 write_gbs=55.01
+wt.host_page=4096
+wt.region_mb=64
+wt.writes_4k=16384 faults_4k=16384 total_ms=92.39
+wt.faults_hostpage=16384 ns_per_fault=5919
+wt.guest_pages_per_fault=1
+done=1

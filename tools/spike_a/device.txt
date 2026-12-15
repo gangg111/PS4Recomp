@@ -1,0 +1,7 @@
+model=SM-F966B
+sdk=37
+release=17
+page_size=4096
+soc=SM8750
+kernel=6.6.127-android15-8-p372788d-abogkiF966BXXSECZK2-4k
+vulkan_hw=adreno

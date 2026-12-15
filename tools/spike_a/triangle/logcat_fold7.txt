@@ -1,0 +1,9 @@
+12-15 03:55:12.945  3686  3754 I SPIKEA  : okno 1080x2520
+12-15 03:55:12.956  3686  3754 I SPIKEA  : urzadzenie Adreno (TM) 830
+12-15 03:55:12.960  3686  3754 I SPIKEA  : powierzchnia support=1 ext=1080x2520 transform=0x1 supportedTransforms=0x1ff minImg=4 fmt=37 formats=5
+12-15 03:55:12.968  3686  3754 I SPIKEA  : potok utworzony w 6.44 ms
+12-15 03:55:12.968  3686  3754 I SPIKEA  : swapchain gotowy: 5 obrazow
+12-15 03:55:14.974  3686  3754 I SPIKEA  : fps=118.7 klatki=238
+12-15 03:55:15.485  3686  3754 I SPIKEA  : TROJKAT OK: 300 klatek w 2.52 s (sredni 8.39 ms/klatke)
+12-15 03:55:16.977  3686  3754 I SPIKEA  : fps=120.8 klatki=480
+12-15 03:55:18.438  3686  3754 I SPIKEA  : koniec okna po 637 klatkach
