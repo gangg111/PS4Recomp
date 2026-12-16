@@ -108,7 +108,7 @@ int32_t sceSystemServiceResumeLocalProcess(void);
 int32_t sceSystemServiceKillApp(void);
 int32_t sceSystemServiceShowDisplaySafeAreaSettings(void);
 int32_t sceSystemServiceShowEyeToEyeDistanceSetting(void);
-int32_t sceSystemServiceGetPlatformPrivacySetting(void *setting);
+int32_t sceSystemServiceGetPlatformPrivacySetting(int32_t *setting);
 
 // Shims
 void shim_sceSystemServiceParamGetInt(GuestContext *ctx);

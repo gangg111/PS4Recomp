@@ -510,15 +510,19 @@ void shim_sceSystemServiceShowEyeToEyeDistanceSetting(GuestContext *ctx) {
     SHIM_RETURN();
 }
 
-int32_t sceSystemServiceGetPlatformPrivacySetting(void *setting) {
+// The setting is one int. Firmware 13.60 (libSceSystemService.sprx 0x2970, as read by AnyPS5)
+// writes 1 when bit 0 of the shared event flag SceUserServiceCommonEventFlag is set and 0 when
+// the flag cannot be opened. No module here creates that flag, so the setting is 0. Writing
+// 16 bytes overran Gran Turismo 7's 4-byte local just below its stack canary.
+int32_t sceSystemServiceGetPlatformPrivacySetting(int32_t *setting) {
     if (setting) {
-        memset(setting, 0, 16);
+        *setting = 0;
     }
     return 0;
 }
 
 void shim_sceSystemServiceGetPlatformPrivacySetting(GuestContext *ctx) {
-    void *setting = ctx->rdi ? (void *)(ctx->mem_base + ctx->rdi) : NULL;
+    int32_t *setting = ctx->rdi ? (int32_t *)(ctx->mem_base + ctx->rdi) : NULL;
     ctx->rax = (uint64_t)(int64_t)sceSystemServiceGetPlatformPrivacySetting(setting);
     SHIM_RETURN();
 }
