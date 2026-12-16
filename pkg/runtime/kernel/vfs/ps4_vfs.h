@@ -27,6 +27,10 @@ int ps4_vfs_mount(const char *guest_prefix, const char *host_path);
 // Creates the host directory path and its missing parents: 0, or -1 with errno.
 int ps4_vfs_host_mkdir_p(const char *path);
 
+// <data>/sub, where <data> is PS4RECOMP_DATA_DIR or ~/Library/Application Support/PS4Recomp
+// (/tmp/PS4Recomp without HOME). Returns 0 or -ENAMETOOLONG.
+int ps4_vfs_host_data_path(const char *sub, char *out, size_t out_sz);
+
 // The host directory of USB storage device device_id (shadPS4 UserDir/mnt/usb<id>):
 // <data>/mnt/usb<id>, where <data> is PS4RECOMP_DATA_DIR or ~/Library/Application Support/PS4Recomp.
 // ps4_vfs_init mounts device 0 at /mnt/usb0. Returns 0 or -ENAMETOOLONG.

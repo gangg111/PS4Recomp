@@ -197,18 +197,24 @@ int ps4_vfs_host_mkdir_p(const char *path) {
   return mkdir(buf, 0755) != 0 && errno != EEXIST ? -1 : 0;
 }
 
-int ps4_vfs_usb_host_path(uint32_t device_id, char *out, size_t out_sz) {
+int ps4_vfs_host_data_path(const char *sub, char *out, size_t out_sz) {
   const char *data_dir = getenv("PS4RECOMP_DATA_DIR");
   const char *home = getenv("HOME");
   int n;
   if (data_dir && *data_dir) {
-    n = snprintf(out, out_sz, "%s/mnt/usb%u", data_dir, device_id);
+    n = snprintf(out, out_sz, "%s/%s", data_dir, sub);
   } else if (home && *home) {
-    n = snprintf(out, out_sz, "%s/Library/Application Support/PS4Recomp/mnt/usb%u", home, device_id);
+    n = snprintf(out, out_sz, "%s/Library/Application Support/PS4Recomp/%s", home, sub);
   } else {
-    n = snprintf(out, out_sz, "/tmp/PS4Recomp/mnt/usb%u", device_id);
+    n = snprintf(out, out_sz, "/tmp/PS4Recomp/%s", sub);
   }
   return n < 0 || (size_t)n >= out_sz ? -ENAMETOOLONG : 0;
+}
+
+int ps4_vfs_usb_host_path(uint32_t device_id, char *out, size_t out_sz) {
+  char sub[32];
+  snprintf(sub, sizeof(sub), "mnt/usb%u", device_id);
+  return ps4_vfs_host_data_path(sub, out, out_sz);
 }
 
 // The USB storage device 0 (libSceUsbStorage): its host directory is created and mounted at

@@ -1457,6 +1457,19 @@ var knownDirectShims = []string{
 	"sceContentExportInit",
 	"sceContentExportInit2",
 	"sceContentExportTerm",
+	"sceContentExportStart",
+	"sceContentExportFinish",
+	"sceContentExportFromData",
+	// libSceUsbStorageDialog (libSceUsbStorageDialog/ps4_usb_storage_dialog.c)
+	"sceUsbStorageDialogInitialize",
+	"sceUsbStorageDialogOpen",
+	"sceUsbStorageDialogGetStatus",
+	"sceUsbStorageDialogUpdateStatus",
+	"sceUsbStorageDialogGetResult",
+	"sceUsbStorageDialogClose",
+	"sceUsbStorageDialogTerminate",
+	// libSceConvertKeycode (libSceConvertKeycode/ps4_convert_keycode.c)
+	"sceConvertKeycodeGetCharacter",
 	// libSceGameLiveStreaming (libSceGameLiveStreaming/ps4_gamelivestreaming.c)
 	"sceGameLiveStreamingGetCurrentStatus",
 	"sceGameLiveStreamingStartDebugBroadcast",
@@ -2781,6 +2794,7 @@ var knownDirectShims = []string{
 	// AudioOut
 	"sceAudioOutInit",
 	"sceAudioOutOpen",
+	"sceAudioOutDeviceIdOpen",
 	"sceAudioOutOutput",
 	"sceAudioOutOutputs",
 	"sceAudioOutClose",
@@ -4801,6 +4815,7 @@ var knownDirectShims = []string{
 	"_ZN3sce4Json12MemAllocatorC2Ev",
 	"_ZN3sce4Json12MemAllocatorD2Ev",
 	"_ZN3sce4Json14InitParameter2C1Ev",
+	"_ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm",
 	"_ZN3sce4Json14InitParameter212setAllocatorEPNS0_12MemAllocatorEPv",
 	"_ZN3sce4Json14InitParameter217setFileBufferSizeEm",
 	"_ZN3sce4Json11InitializerC1Ev",
@@ -4883,6 +4898,7 @@ var knownDirectShims = []string{
 	"sceNpCheckPlus",
 	"sceNpGetAccountLanguage",
 	"sceNpGetAccountLanguageA",
+	"sceNpGetAccountLanguage2",
 	"sceNpGetParentalControlInfo",
 	"sceNpGetParentalControlInfoA",
 	"sceNpAbortRequest",

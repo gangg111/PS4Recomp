@@ -53,16 +53,39 @@ enum { T_NULL, T_BOOL, T_INT, T_UINT, T_REAL, T_STRING, T_ARRAY, T_OBJECT };
         SHIM_RETURN();         \
     } while (0)
 
+// An AllocParamRtti: the allocation functions of a title built without RTTI, instead of a
+// MemAllocator object (allocate(size, user_data), release(p, user_data), notify(error, size,
+// user_data), the last optional).
+typedef struct JsonRtti {
+    uint64_t param; // the guest AllocParamRtti, what InitParameterRtti puts in the allocator slot
+    uint64_t allocate, release, notify;
+} JsonRtti;
+
 static struct {
     uint64_t allocator, user_data;
     uint64_t zero; // an all-zero node: what a lookup without a result refers to
+    bool rtti;     // allocator is rtti.param: allocate through its functions
+    JsonRtti rtti_fns;
 } g_json;
+
+static JsonRtti g_rtti; // the last InitParameterRtti, taken by the initialize that receives it
 
 // ---- Memory
 
 static uint64_t json_alloc(GuestContext *ctx, uint64_t size) {
     if (!g_json.allocator) {
         return 0;
+    }
+    if (g_json.rtti) {
+        const uint64_t p = recomp_shim_call_guest(ctx, g_json.rtti_fns.allocate, 0, size, g_json.user_data, 0, 0);
+        if (p) {
+            memset(&MEM_U8(p), 0, size);
+        } else if (g_json.rtti_fns.notify) {
+            recomp_shim_call_guest(ctx, g_json.rtti_fns.notify, 0, JSON_ERROR_NOMEM, size, g_json.user_data, 0);
+        } else {
+            fprintf(stderr, "[libSceJson] Allocation Fail. size = %llu\n", (unsigned long long)size);
+        }
+        return p;
     }
     const uint64_t vtable = MEM_U64(g_json.allocator);
     const uint64_t p = recomp_shim_call_guest(ctx, MEM_U64(vtable + 0x10), 0, g_json.allocator, size,
@@ -77,7 +100,9 @@ static uint64_t json_alloc(GuestContext *ctx, uint64_t size) {
 }
 
 static void json_free(GuestContext *ctx, uint64_t p) {
-    if (p && g_json.allocator) {
+    if (p && g_json.rtti) {
+        recomp_shim_call_guest(ctx, g_json.rtti_fns.release, 0, p, g_json.user_data, 0, 0);
+    } else if (p && g_json.allocator) {
         recomp_shim_call_guest(ctx, MEM_U64(MEM_U64(g_json.allocator) + 0x18), 0, g_json.allocator, p,
                                g_json.user_data, 0);
     }
@@ -669,8 +694,11 @@ static bool parse_value(GuestContext *ctx, In *in, uint64_t v, int depth) {
 // ---- Initializer, InitParameter2, MemAllocator
 
 static uint32_t initialize(GuestContext *ctx) {
+    if (!MEM_U64(ctx->rsi)) return JSON_ERROR_NOMEM; // no allocator: what the library returns
     g_json.allocator = MEM_U64(ctx->rsi);
     g_json.user_data = MEM_U64(ctx->rsi + 8);
+    g_json.rtti = g_json.allocator && g_json.allocator == g_rtti.param;
+    g_json.rtti_fns = g_rtti;
     g_json.zero = json_alloc(ctx, N_SIZE);
     return g_json.zero ? 0 : JSON_ERROR_NOMEM;
 }
@@ -704,6 +732,23 @@ SHIM(_ZN3sce4Json14InitParameter212setAllocatorEPNS0_12MemAllocatorEPv) {
 SHIM(_ZN3sce4Json14InitParameter217setFileBufferSizeEm) {
     MEM_U64(ctx->rdi + 16) = ctx->rsi;
     RETURN(0);
+}
+
+// InitParameterRtti(AllocParamRtti *alloc, void *user_data, size_t file_buffer_size): the
+// parameter of a title without RTTI. Its allocator slot holds the AllocParamRtti, whose functions
+// (copied now, as the library does) serve the allocations after initialize; without an
+// allocate or a release function the parameter stays empty and initialize then fails with
+// JSON_ERROR_NOMEM.
+SHIM(_ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm) {
+    memset(&MEM_U8(ctx->rdi), 0, 24);
+    const uint64_t alloc = ctx->rsi;
+    if (alloc && MEM_U64(alloc) && MEM_U64(alloc + 8)) {
+        g_rtti = (JsonRtti){alloc, MEM_U64(alloc), MEM_U64(alloc + 8), MEM_U64(alloc + 16)};
+        MEM_U64(ctx->rdi) = alloc;
+        MEM_U64(ctx->rdi + 8) = ctx->rdx;
+        MEM_U64(ctx->rdi + 16) = ctx->rcx;
+    }
+    RETURN(ctx->rdi);
 }
 
 // The base class has no state, and its notification does nothing until a title overrides it.

@@ -355,6 +355,35 @@ void shim_sceNpGetAccountLanguageA(GuestContext *ctx) {
     RET(account_language(ctx, (int32_t)ctx->rdi, (int32_t)ctx->rsi, ctx->rdx));
 }
 
+// The language tag (BCP 47, a 0x24-byte buffer) of the profile language, as
+// sceNpUtilGetNpLanguageCode2 names the languages.
+#define NP_LANGUAGE_CODE2_SIZE 0x24
+
+static void fill_language_tag(void *out) {
+    static const char *const tags[][2] = {
+        {"ja", "ja-JP"}, {"en", "en-US"}, {"fr", "fr-FR"}, {"es", "es-ES"}, {"de", "de-DE"}, {"it", "it-IT"},
+        {"nl", "nl-NL"}, {"pt", "pt-PT"}, {"ru", "ru-RU"}, {"ko", "ko-KR"}, {"fi", "fi-FI"}, {"sv", "sv-SE"},
+        {"da", "da-DK"}, {"no", "no-NO"}, {"pl", "pl-PL"}, {"tr", "tr-TR"}, {"ar", "ar-AE"}, {"cs", "cs-CZ"},
+        {"hu", "hu-HU"}, {"el", "el-GR"}, {"ro", "ro-RO"}, {"th", "th-TH"}, {"vi", "vi-VN"}, {"id", "id-ID"},
+        {"uk", "uk-UA"},
+    };
+    OrbisNpLanguageCode code;
+    fill_language(&code);
+    const char *tag = "en-US";
+    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+        if (strncmp(code.code, tags[i][0], 2) == 0) tag = tags[i][1];
+    }
+    memset(out, 0, NP_LANGUAGE_CODE2_SIZE);
+    memcpy(out, tag, strlen(tag));
+}
+
+// (req_id, user_id, char tag[0x24])
+void shim_sceNpGetAccountLanguage2(GuestContext *ctx) {
+    const int32_t req_id = (int32_t)ctx->rdi, user_id = (int32_t)ctx->rsi;
+    if (req_id == 0 || !ctx->rdx || INVALID_USER(user_id)) RET(E_ARG);
+    RET(run_request(req_id, user_id, fill_language_tag, guest_ptr(ctx, ctx->rdx)));
+}
+
 typedef struct ParentalControl {
     int8_t *age;
     OrbisNpParentalControlInfo *info;

@@ -31,6 +31,10 @@ recomp_fn_t **g_dispatch_l1[DISPATCH_LEVEL_SIZE];
 #define FN_FREE 0x500010ull
 #define FN_NOTIFY 0x500020ull
 #define FN_NULL_ACCESS 0x500030ull
+#define FN_RTTI_ALLOC 0x500040ull
+#define FN_RTTI_FREE 0x500050ull
+#define ALLOC_RTTI 0x1200ull     // AllocParamRtti {allocate, free, notify}
+#define PARAM_RTTI 0x1240ull     // InitParameterRtti
 
 static GuestContext guest;
 static GuestContext *const ctx = &guest;
@@ -59,6 +63,24 @@ static void guest_free(GuestContext *c) {
 static void guest_notify(GuestContext *c) {
     CHECK((uint32_t)c->rsi == 0x80920101u && c->rcx == USER_DATA);
     notified++;
+    c->rsp += 8;
+}
+
+// The allocation functions of a title without RTTI: allocate(size, user_data), free(p, user_data).
+static int rtti_live;
+
+static void rtti_alloc(GuestContext *c) {
+    CHECK(c->rsi == USER_DATA && c->rdi > 0);
+    c->rax = heap;
+    heap += (c->rdi + 15) & ~15ull;
+    CHECK(heap < MEM_SIZE);
+    rtti_live++;
+    c->rsp += 8;
+}
+
+static void rtti_free(GuestContext *c) {
+    CHECK(c->rdi && c->rsi == USER_DATA);
+    rtti_live--;
     c->rsp += 8;
 }
 
@@ -258,6 +280,40 @@ static void case_null_access(void) {
     call(J(5ValueD1Ev), V, 0, 0);
 }
 
+static uint64_t call4(void (*shim)(GuestContext *), uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    ctx->rcx = a3;
+    return call(shim, a0, a1, a2);
+}
+
+#define RTTI_CTOR J(17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm)
+
+// GT7's initialization: an InitParameterRtti instead of a MemAllocator. Every allocation goes
+// through its functions and is released by terminate.
+static void case_rtti(void) {
+    teardown();
+    recomp_dispatch_set(FN_RTTI_ALLOC, rtti_alloc);
+    recomp_dispatch_set(FN_RTTI_FREE, rtti_free);
+    MEM_U64(ALLOC_RTTI) = FN_RTTI_ALLOC;
+    MEM_U64(ALLOC_RTTI + 8) = 0; // no free function: the parameter stays empty
+    memset(&MEM_U8(PARAM_RTTI), 0x5a, 24);
+    CHECK(call4(RTTI_CTOR, PARAM_RTTI, ALLOC_RTTI, USER_DATA, 4096) == PARAM_RTTI);
+    CHECK(MEM_U64(PARAM_RTTI) == 0 && MEM_U64(PARAM_RTTI + 8) == 0 && MEM_U64(PARAM_RTTI + 16) == 0);
+    CHECK(call(J(11Initializer10initializeEPKNS0_13InitParameterE), 0x1180, PARAM_RTTI, 0) == 0x80920101u);
+    MEM_U64(ALLOC_RTTI + 8) = FN_RTTI_FREE;
+    MEM_U64(ALLOC_RTTI + 16) = 0;
+    CHECK(call4(RTTI_CTOR, PARAM_RTTI, ALLOC_RTTI, USER_DATA, 4096) == PARAM_RTTI);
+    CHECK(MEM_U64(PARAM_RTTI) == ALLOC_RTTI && MEM_U64(PARAM_RTTI + 8) == USER_DATA &&
+          MEM_U64(PARAM_RTTI + 16) == 4096);
+    CHECK(call(J(11Initializer10initializeEPKNS0_13InitParameterE), 0x1180, PARAM_RTTI, 0) == 0);
+    const int before = live;
+    call(J(5ValueC1Ev), V, 0, 0);
+    CHECK(parse(V, "{\"track\": \"Nurburgring\", \"laps\": [1, 2, 3]}") == 0);
+    CHECK(rtti_live > 1 && live == before); // the RTTI functions, not a MemAllocator
+    call(J(5ValueD1Ev), V, 0, 0);
+    call(J(11Initializer9terminateEv), 0x1180, 0, 0);
+    CHECK(rtti_live == 0);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc == 2);
     setup();
@@ -269,6 +325,8 @@ int main(int argc, char **argv) {
         case_invalid();
     } else if (strcmp(argv[1], "null-access") == 0) {
         case_null_access();
+    } else if (strcmp(argv[1], "rtti") == 0) {
+        case_rtti();
     } else {
         return 2;
     }

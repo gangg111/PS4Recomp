@@ -16,6 +16,7 @@ void shim__ZN3sce4Json11Initializer10initializeEPKNS0_13InitParameterE(GuestCont
 void shim__ZN3sce4Json11Initializer10initializeEPKNS0_14InitParameter2E(GuestContext *ctx);
 void shim__ZN3sce4Json11Initializer9terminateEv(GuestContext *ctx);
 void shim__ZN3sce4Json14InitParameter2C1Ev(GuestContext *ctx);
+void shim__ZN3sce4Json17InitParameterRttiC1EPNS0_14AllocParamRttiEPvm(GuestContext *ctx);
 void shim__ZN3sce4Json14InitParameter212setAllocatorEPNS0_12MemAllocatorEPv(GuestContext *ctx);
 void shim__ZN3sce4Json14InitParameter217setFileBufferSizeEm(GuestContext *ctx);
 void shim__ZN3sce4Json12MemAllocatorC2Ev(GuestContext *ctx);

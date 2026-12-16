@@ -70,6 +70,7 @@ void shim_sceNpCheckNpReachability(GuestContext *ctx);
 void shim_sceNpCheckPlus(GuestContext *ctx);
 void shim_sceNpGetAccountLanguage(GuestContext *ctx);
 void shim_sceNpGetAccountLanguageA(GuestContext *ctx);
+void shim_sceNpGetAccountLanguage2(GuestContext *ctx);
 void shim_sceNpGetParentalControlInfo(GuestContext *ctx);
 void shim_sceNpGetParentalControlInfoA(GuestContext *ctx);
 void shim_sceNpAbortRequest(GuestContext *ctx);

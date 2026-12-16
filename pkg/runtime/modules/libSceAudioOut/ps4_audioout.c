@@ -1414,6 +1414,23 @@ int32_t ps4_audioout_port_open(int32_t user, int32_t type, int32_t index, uint32
   return slot;
 }
 
+// sceAudioOutDeviceIdOpen(uint64_t device_id, int32_t type, int32_t index, uint32_t len,
+// int32_t freq, uint32_t param) (libSceAudioOutDeviceService): opens a port on the audio device
+// the title found through libSceDeviceService. The host's only audio output is the default one,
+// which sceAudioOutOpen reaches; no device ID is issued by the host (libSceDeviceService is the
+// shadPS4-style stub that reports nothing), so a device ID names no device a port could be opened
+// on, and every one is refused as an invalid port.
+void shim_sceAudioOutDeviceIdOpen(GuestContext *ctx) {
+  static int logged;
+  if (!logged) {
+    logged = 1;
+    fprintf(stderr, "[AudioOut] sceAudioOutDeviceIdOpen: device %#llx type %d: no such audio device\n",
+            (unsigned long long)ctx->rdi, (int)ctx->rsi);
+  }
+  ctx->rax = (uint64_t)(int64_t)PS4_AUDIO_OUT_ERROR_INVALID_PORT;
+  SHIM_RETURN();
+}
+
 void shim_sceAudioOutOpen(GuestContext *ctx) {
   // rdi = userId, rsi = type, rdx = index, rcx = len, r8 = freq, r9 = param
   int32_t r = ps4_audioout_port_open((int32_t)ctx->rdi, (int32_t)ctx->rsi, (int32_t)ctx->rdx,

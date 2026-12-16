@@ -8,5 +8,5 @@ import "testing"
 // with the object sizes and the allocator of guest code.
 func TestJson2(t *testing.T) {
 	bin := buildHostC(t, "json2", "../runtime/modules/libSceJson2/ps4_json2.c")
-	runHostCases(t, bin, []string{"read", "write", "invalid", "null-access"})
+	runHostCases(t, bin, []string{"read", "write", "invalid", "null-access", "rtti"})
 }
