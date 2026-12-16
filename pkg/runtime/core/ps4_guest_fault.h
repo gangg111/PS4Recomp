@@ -33,6 +33,24 @@ bool ps4_guest_fault_try_handle(int sig, const siginfo_t *si, void *ucontext);
 // recomp_runtime.c's weak default owns no fault.
 bool ps4_guest_fault_hook(void *ucontext, uint64_t guest_addr);
 
+// Whether a mapping of [addr, addr + size) with guest protection `prot` is one the GPU can use, as
+// shadPS4's VmMapEntry::IsGpuMapping: it has GPU read or write access (ORBIS_KERNEL_PROT_GPU_READ
+// 0x10, ORBIS_KERNEL_PROT_GPU_WRITE 0x20) and lies below the GPU's 40-bit address limit.
+static inline bool ps4_guest_gpu_mapping(int prot, uint64_t addr, uint64_t size) {
+  return (prot & 0x30) != 0 && size != 0 && addr + size > addr && addr + size <= 0x10000000000ULL;
+}
+
+// The guest's memory map tells the GPU backend which guest memory the GPU can use: the GPU can use
+// [addr, addr + size) from now on (ps4_guest_gpu_map: it was mapped, or its protection gained GPU
+// access) or no longer can (ps4_guest_gpu_unmap: it is about to be unmapped, or its protection lost
+// GPU access), as shadPS4's VmMap calls Rasterizer::MapMemory and UnmapMemory. The Vulkan video
+// core's page tracker resumes a fault only in memory the GPU can use. Any thread, never with the
+// process's vm_mutex held. The Vulkan video core provides the definitions
+// (pkg/runtime/vulkan/gpu_backend.cpp); recomp_runtime.c's weak defaults do nothing, as a build
+// without the video core protects no guest page.
+void ps4_guest_gpu_map(uint64_t addr, uint64_t size);
+void ps4_guest_gpu_unmap(uint64_t addr, uint64_t size);
+
 #ifdef __cplusplus
 }
 #endif

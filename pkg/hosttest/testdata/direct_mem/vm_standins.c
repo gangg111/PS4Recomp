@@ -63,7 +63,9 @@ void ps4_hitch_add_ns(int kind, uint64_t ns) {}
 bool recomp_vm_split_extent_at(GuestContext *proc, uint64_t at) { return true; }
 GuestVMExtent *recomp_vm_find(GuestContext *ctx, uint64_t addr) { return NULL; }
 void recomp_vm_note_change(void) {}
-int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, bool committed) { return 0; }
+int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, bool committed, int prot) { return 0; }
+void ps4_guest_gpu_map(uint64_t addr, uint64_t size) {}
+void ps4_guest_gpu_unmap(uint64_t addr, uint64_t size) {}
 
 size_t recomp_vm_unmapped_ranges(GuestContext *ctx, uint64_t (*out)[2], size_t max, uint64_t *gen) {
     size_t n = 0;

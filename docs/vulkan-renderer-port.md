@@ -123,6 +123,21 @@ faults with exact guest addresses, priority order, a fault outside guest memory 
 crash path, two threads storing to one protected page): passes five runs in a row; with
 `--negative` (guest memory registered one page off) it fails 14 checks.
 
+The page tracker resumes a fault only in memory the rasterizer knows the GPU can use
+(`Rasterizer::IsMapped`, its `mapped_ranges`); in shadPS4 the guest's memory map fills that set
+(`VmMap` and `BlockPool` call `Rasterizer::MapMemory` and `UnmapMemory`). Here the runtime's
+memory map tells it through `ps4_guest_gpu_map` and `ps4_guest_gpu_unmap`
+(`pkg/runtime/core/ps4_guest_fault.h`, defined in `pkg/runtime/vulkan/gpu_backend.cpp`): a
+mapping whose protection has GPU read or write access and that ends below the GPU's 40-bit
+address limit (shadPS4's `VmMapEntry::IsGpuMapping`) is given to the GPU when
+`recomp_vm_alloc_named_aligned` or `recomp_vm_alloc_fixed` maps it, when `sceKernelMprotect`
+gives it GPU access or when `sceKernelMemoryPoolCommit` commits it, and taken away when
+`recomp_vm_free` unmaps it, `sceKernelMprotect` removes GPU access or
+`sceKernelMemoryPoolDecommit` decommits it. Ranges mapped before the backend exists are kept and
+handed over when it is created. Without this every fault on a page the tracker protected was a
+crash: GT7's movie player wrote a decoded frame into a guest buffer whose pages the tracker had protected
+(`SEGV_ACCERR` in `copy_nv12_data`, `libSceAvPlayer`).
+
 Open, from a review of this design:
 - The page tracker's handler (`page_manager.cpp`) calls `Rasterizer::InvalidateMemory` and
   `ReadMemory` from the signal handler, which take locks, as in shadPS4. A guest thread that

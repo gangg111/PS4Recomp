@@ -1,5 +1,6 @@
 #include "ps4_direct_mem.h"
 #include "ps4_hitch.h"
+#include "ps4_guest_fault.h"
 #include "ps4_kernel_sys.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1099,7 +1100,6 @@ int sceKernelMemoryPoolExpand(GuestContext *ctx, off_t searchStart, off_t search
 // physical backing (PS4_NO_PHYS_ALIAS) the reservation's own pages stay, as before.
 int sceKernelMemoryPoolCommit(GuestContext *ctx, void *addr, size_t len, int type, int prot, int flags) {
     (void)type;
-    (void)prot;
     (void)flags;
     if (!ctx || !addr) return -EINVAL;
     if (len == 0) return 0; // ORBIS_OK for zero-length commit
@@ -1126,7 +1126,7 @@ int sceKernelMemoryPoolCommit(GuestContext *ctx, void *addr, size_t len, int typ
         }
     }
     pthread_mutex_unlock(&g_direct_mutex);
-    return recomp_vm_pool_set_committed(ctx, va, len, true) == 0 ? 0 : (int)0x8002000c; // ENOMEM
+    return recomp_vm_pool_set_committed(ctx, va, len, true, prot) == 0 ? 0 : (int)0x8002000c; // ENOMEM
 }
 
 int sceKernelMemoryPoolDecommit(GuestContext *ctx, void *addr, size_t len, int flags) {
@@ -1141,7 +1141,7 @@ int sceKernelMemoryPoolDecommit(GuestContext *ctx, void *addr, size_t len, int f
         madvise(proc->mem_base + vaddr, len, MADV_DONTNEED);
 #endif
     }
-    return recomp_vm_pool_set_committed(ctx, vaddr, len, false) == 0 ? 0 : (int)0x8002000c; // ENOMEM
+    return recomp_vm_pool_set_committed(ctx, vaddr, len, false, 0) == 0 ? 0 : (int)0x8002000c; // ENOMEM
 }
 
 // Shims for guest execution
@@ -1681,17 +1681,42 @@ int sceKernelMprotect(GuestContext *ctx, const void *addr, size_t size, int prot
     size_t aligned_size = ((size + (vaddr - aligned_addr)) + 0x3fffULL) & ~0x3fffULL;
 
     GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
+    // Extents whose GPU access the new protection gives or takes away, told to the GPU backend
+    // after vm_mutex is released (ps4_guest_gpu_map): a guest protects few extents at a time.
+    enum { GPU_CHANGES = 16 };
+    struct { uint64_t addr, size; bool map; } changes[GPU_CHANGES];
+    size_t nchanges = 0;
+    bool more = false;
     pthread_mutex_lock(&proc->vm_mutex);
     GuestVMExtent *curr = proc->vm_extents;
     while (curr) {
         uint64_t cstart = curr->addr;
         uint64_t cend = curr->addr + curr->size;
         if (!curr->is_free && cstart < (aligned_addr + aligned_size) && cend > aligned_addr) {
+            const bool was_gpu = !curr->is_reserved && ps4_guest_gpu_mapping(curr->prot, cstart, curr->size);
+            const bool is_gpu = !curr->is_reserved && ps4_guest_gpu_mapping(prot, cstart, curr->size);
+            if (was_gpu != is_gpu) {
+                if (nchanges < GPU_CHANGES) {
+                    changes[nchanges].addr = cstart;
+                    changes[nchanges].size = curr->size;
+                    changes[nchanges].map = is_gpu;
+                    nchanges++;
+                } else {
+                    more = true;
+                    break;
+                }
+            }
             curr->prot = prot;
         }
         curr = curr->next;
     }
     pthread_mutex_unlock(&proc->vm_mutex);
+    for (size_t i = 0; i < nchanges; i++) {
+        if (changes[i].map) ps4_guest_gpu_map(changes[i].addr, changes[i].size);
+        else ps4_guest_gpu_unmap(changes[i].addr, changes[i].size);
+    }
+    // The extents after the last one told have not been changed yet: protect them in turn.
+    if (more) return sceKernelMprotect(ctx, addr, size, prot);
 
     return 0;
 }

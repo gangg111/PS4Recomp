@@ -1461,8 +1461,11 @@ uint64_t recomp_vm_alloc_named_aligned(GuestContext *ctx, size_t size,
     best->name[0] = '\0';
   }
   uint64_t res = best->addr;
+  const uint64_t res_size = best->size;
   recomp_vm_note_change();
   pthread_mutex_unlock(&proc->vm_mutex);
+  if (ps4_guest_gpu_mapping(prot, res, res_size))
+    ps4_guest_gpu_map(res, res_size);
   // printed after the unlock: stdout may block, and vm_mutex is also taken by the renderer
   printf("[ps4-vm] recomp_vm_alloc_named_aligned SUCCESS: addr=0x%llx\n",
          (unsigned long long)res);
@@ -1575,6 +1578,8 @@ uint64_t recomp_vm_alloc_fixed(GuestContext *ctx, uint64_t desired_addr,
   recomp_vm_note_change();
 
   pthread_mutex_unlock(&proc->vm_mutex);
+  if (ps4_guest_gpu_mapping(prot, aligned_addr, aligned_size))
+    ps4_guest_gpu_map(aligned_addr, aligned_size);
   return aligned_addr;
 }
 
@@ -1714,14 +1719,19 @@ static bool vm_pool_alike(const GuestVMExtent *a, const GuestVMExtent *b) {
 // sceKernelMemoryPoolCommit/Decommit: marks the pool memory in [addr, addr+size) committed or
 // reserved again, which is what VirtualQuery names and the renderer's mapped-address check read.
 // Titles commit in 64 KiB blocks, so extents that end up alike are merged again. A range outside
-// every extent is left alone. Returns 0, or -1 when memory for the bookkeeping is unavailable.
-int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, bool committed) {
+// every extent is left alone. A commit gives the memory the protection `prot` and, when that has
+// GPU access, the GPU (ps4_guest_gpu_map, as shadPS4's BlockPool::Commit); a decommit takes it
+// away from the GPU first (prot is then ignored). Returns 0, or -1 when memory for the bookkeeping
+// is unavailable.
+int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, bool committed, int prot) {
   if (!ctx || size == 0 || addr + size < addr)
     return -1;
   GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
   const uint64_t start = addr & ~4095ULL;
   const uint64_t end = (addr + size + 4095ULL) & ~4095ULL;
 
+  if (!committed)
+    ps4_guest_gpu_unmap(start, end - start);
   pthread_mutex_lock(&proc->vm_mutex);
   if (!recomp_vm_split_extent_at(proc, start) || !recomp_vm_split_extent_at(proc, end)) {
     pthread_mutex_unlock(&proc->vm_mutex);
@@ -1732,6 +1742,7 @@ int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, 
         (!e->is_reserved && strncmp(e->name, "pool_", 5) != 0))
       continue;
     e->is_reserved = !committed;
+    e->prot = committed ? prot : 0;
     snprintf(e->name, sizeof(e->name), "%s", committed ? "pool_committed" : "pool_reserved");
   }
   for (GuestVMExtent *e = proc->vm_extents; e && e->next && e->addr <= end;) {
@@ -1748,6 +1759,8 @@ int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, 
   }
   recomp_vm_note_change();
   pthread_mutex_unlock(&proc->vm_mutex);
+  if (committed && ps4_guest_gpu_mapping(prot, start, end - start))
+    ps4_guest_gpu_map(start, end - start);
   return 0;
 }
 
@@ -1757,7 +1770,8 @@ int recomp_vm_pool_set_committed(GuestContext *ctx, uint64_t addr, size_t size, 
 // stay as they were with all their attributes; unmapped parts are skipped. The whole change is
 // made under one vm_mutex hold per phase and no range is ever freed by address twice:
 //  1. (locked) split the extents at both ends, note the mapped ranges inside;
-//  2. (unlocked, the ranges are still allocated so nobody can take them) detach direct-memory
+//  2. (unlocked, the ranges are still allocated so nobody can take them) take the ranges the GPU
+//     can use away from it (ps4_guest_gpu_unmap, before their contents go), detach direct-memory
 //     aliases and release the host pages, once per mapped range (ps4_direct_mem_on_unmap takes
 //     the direct-memory lock, which is held while mapping calls into the allocator, so it must
 //     not run under vm_mutex);
@@ -1788,6 +1802,7 @@ int recomp_vm_free(GuestContext *ctx, uint64_t addr, size_t size) {
   }
   struct Range {
     uint64_t addr, size;
+    bool gpu;
   } *ranges = (struct Range *)malloc(n * sizeof(*ranges));
   if (!ranges) {
     pthread_mutex_unlock(&proc->vm_mutex);
@@ -1798,11 +1813,14 @@ int recomp_vm_free(GuestContext *ctx, uint64_t addr, size_t size) {
     if (!e->is_free && e->addr >= start && e->addr + e->size <= end) {
       ranges[k].addr = e->addr;
       ranges[k].size = e->size;
+      ranges[k].gpu = !e->is_reserved && ps4_guest_gpu_mapping(e->prot, e->addr, e->size);
       k++;
     }
   pthread_mutex_unlock(&proc->vm_mutex);
 
   for (size_t i = 0; i < k; i++) {
+    if (ranges[i].gpu)
+      ps4_guest_gpu_unmap(ranges[i].addr, ranges[i].size);
     ps4_direct_mem_on_unmap(proc, ranges[i].addr, ranges[i].size);
     if (proc->mem_base && ranges[i].addr + ranges[i].size <= proc->mem_size) {
 #if defined(__APPLE__) || defined(__linux__)
@@ -2209,6 +2227,16 @@ __attribute__((weak)) bool ps4_guest_fault_hook(void *ucontext, uint64_t guest_a
   (void)ucontext;
   (void)guest_addr;
   return false;
+}
+// The memory the GPU can use matters only to the Vulkan video core's page tracker, which provides
+// the strong definitions (pkg/runtime/vulkan/gpu_backend.cpp).
+__attribute__((weak)) void ps4_guest_gpu_map(uint64_t addr, uint64_t size) {
+  (void)addr;
+  (void)size;
+}
+__attribute__((weak)) void ps4_guest_gpu_unmap(uint64_t addr, uint64_t size) {
+  (void)addr;
+  (void)size;
 }
 
 // ---- Guest spin-wait throttle -------------------------------------------------------------

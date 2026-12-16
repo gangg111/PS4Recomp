@@ -38,6 +38,8 @@
 #include <span>
 #include <thread>
 
+#include <boost/icl/interval_set.hpp>
+
 #include "common/elf_info.h"
 #include "common/slot_vector.h"
 #include "common/thread.h"
@@ -48,12 +50,14 @@
 #include "core/platform.h"
 #include "gpu_interrupts.h"
 #include "ps4_gpu.h"
+#include "ps4_guest_fault.h"
 #include "ps4_present_queue.h"
 #include "ps4_vblank_clock.h"
 #include "sdl_window.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 extern "C" {
 uint32_t ps4_compiled_sdk_version(const GuestContext* ctx);
@@ -125,6 +129,9 @@ ANativeWindow* g_window = nullptr;
 bool g_user_dir_set = false;
 std::unique_ptr<Backend> g;
 int g_irq_owner; // the GfxFlip registration's owner
+// Guest memory the GPU can use (ps4_guest_gpu_map) while there is no backend: the guest maps it
+// before its first GPU call. Get() hands it to the rasterizer. Under g_mu.
+boost::icl::interval_set<uint64_t> g_gpu_memory_early;
 
 void ShowFrames(Backend* b) {
     Common::SetCurrentThreadName("ps4:Present");
@@ -217,6 +224,11 @@ Backend* Get() {
     b->liverpool->SetVoPort(&Libraries::VideoOut::RuntimeVoPort());
     b->window = std::make_unique<Frontend::WindowSDL>(g_window);
     b->presenter = std::make_unique<Vulkan::Presenter>(*b->window, b->liverpool.get());
+    for (const auto& range : g_gpu_memory_early) {
+        const uint64_t first = boost::icl::first(range);
+        b->presenter->GetRasterizer().MapMemory(first, boost::icl::last_next(range) - first);
+    }
+    g_gpu_memory_early.clear();
     g = std::move(b);
     Platform::IrqC::Instance()->Register(Platform::InterruptId::GfxFlip, OnFlipReached, &g_irq_owner);
     g->present_thread = std::thread{ShowFrames, g.get()};
@@ -398,6 +410,27 @@ extern "C" int ps4_gpu_present_now(GuestContext* ctx, uint64_t addr, uint32_t wi
     b->show_cv.notify_all();
     b->show_cv.wait(lk, [&] { return b->shown_total >= mine; });
     return 0;
+}
+
+// The guest's memory map: the rasterizer's page tracker resumes a fault on a page it protected
+// only in memory it knows the GPU can use (Rasterizer::IsMapped), as shadPS4's VmMap tells it.
+// g_mu is held throughout, so the backend cannot be destroyed meanwhile.
+extern "C" void ps4_guest_gpu_map(uint64_t addr, uint64_t size) {
+    std::scoped_lock lk{g_mu};
+    if (g) {
+        g->presenter->GetRasterizer().MapMemory(addr, size);
+    } else {
+        g_gpu_memory_early += boost::icl::interval<uint64_t>::right_open(addr, addr + size);
+    }
+}
+
+extern "C" void ps4_guest_gpu_unmap(uint64_t addr, uint64_t size) {
+    std::scoped_lock lk{g_mu};
+    if (g) {
+        g->presenter->GetRasterizer().UnmapMemory(addr, size);
+    } else {
+        g_gpu_memory_early -= boost::icl::interval<uint64_t>::right_open(addr, addr + size);
+    }
 }
 
 extern "C" void ps4_gpu_flip_label_released(void) {

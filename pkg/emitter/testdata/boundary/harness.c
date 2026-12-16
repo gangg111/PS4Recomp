@@ -921,15 +921,15 @@ static void test_memory_pool(void) {
   const uint64_t pool = recomp_vm_alloc_named_aligned(g_proc, len, block, 3, 0, "pool_reserved");
   const uint64_t gen = recomp_vm_generation();
   expect("reserved block unmapped", unmapped_at(pool + block), 1);
-  expect("commit", recomp_vm_pool_set_committed(g_proc, pool + block, block, true), 0);
-  expect("commit neighbour", recomp_vm_pool_set_committed(g_proc, pool + 2 * block, block, true), 0);
+  expect("commit", recomp_vm_pool_set_committed(g_proc, pool + block, block, true, 3), 0);
+  expect("commit neighbour", recomp_vm_pool_set_committed(g_proc, pool + 2 * block, block, true, 3), 0);
   expect("generation moved", recomp_vm_generation() != gen, 1);
   expect("committed block mapped", unmapped_at(pool + block), 0);
   expect("committed neighbour mapped", unmapped_at(pool + 2 * block), 0);
   expect("block before still unmapped", unmapped_at(pool), 1);
   expect("block after still unmapped", unmapped_at(pool + 3 * block), 1);
   expect("neighbours merged", extents_in(pool, pool + len), 3);
-  expect("decommit", recomp_vm_pool_set_committed(g_proc, pool + block, 2 * block, false), 0);
+  expect("decommit", recomp_vm_pool_set_committed(g_proc, pool + block, 2 * block, false, 0), 0);
   expect("decommitted block unmapped", unmapped_at(pool + block), 1);
   expect("reservation whole again", extents_in(pool, pool + len), 1);
 }
