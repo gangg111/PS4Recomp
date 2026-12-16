@@ -17,13 +17,19 @@ so the first launch shows the startup settings window. The checks:
      to the display and, on a 21:9 display (the folded Fold7's outer one), fills all of it;
      D makes the title open a Yes/No message dialog: it shows the game's text, tapping No finishes
      it with the result the library reports for No (OK, button 2), and the panel closes;
+  3a. the on-screen controls (TouchPad) reach scePadReadState: taps and holds on Cross, L2 and the
+     touch pad click, a finger between Cross and Circle holding both, the left stick dragged right;
+     their spots are computed here from the default layout (distances from the nearest edge in
+     units of min(density, width / 820)); the menu button opens the controls' menu, which darkens
+     the game, and Back closes it. One finger at a time: "adb shell input" cannot touch with two;
   3b. game controller events reach scePadReadState (injected with "adb shell input gamepad" and
      "input joystick", which go through the activity's dispatch as a controller's do, though not
      through a kernel driver and key layout file): A, B, X, Y as Cross, Circle, Square, Triangle,
      the d-pad, L2 with its trigger fully pulled, Start and Select as Options, the left stick; the
      keyboard's W pushes the left stick up (the keyboard to pad layout); Triangle makes the title set
      a rumble and a light bar colour, which the host sends to the controller the pad follows: the
-     injecting device has neither, and the host says so;
+     injecting device has neither, and the host says so; after the controller is used the on-screen
+     controls make way (Cross is no longer drawn) and a touch brings them back;
   4. a second launch shows no settings window (the choice is stored) and logs the same settings;
   5. leaving the activity (HOME) quits the game: the host logs it and the process ends.
 """
@@ -77,8 +83,8 @@ def frame_ok(img, swapped=False, size=(1280, 720)):
 
     ok = near(img.getpixel((int(x0 + fw * 0.25), int(y0 + fh / 2))), left)
     ok &= near(img.getpixel((int(x0 + fw * 0.75), int(y0 + fh / 2))), right)
-    if x0 >= 4:  # bars left and right
-        ok &= near(img.getpixel((int(x0 / 2), h // 2)), (0, 0, 0))
+    if x0 >= 4:  # bars left and right (above the on-screen d-pad, which is drawn over the left bar)
+        ok &= near(img.getpixel((int(x0 / 2), int(h * 0.3))), (0, 0, 0))
     if y0 >= 4:  # bars above and below
         ok &= near(img.getpixel((w // 2, int(y0 / 2))), (0, 0, 0))
     if x0 < 4 and y0 < 4:  # the frame fills the display: its colours reach every edge
@@ -86,6 +92,35 @@ def frame_ok(img, swapped=False, size=(1280, 720)):
                         (w * 3 // 4, 2, right), (w * 3 // 4, h - 3, right)):
             ok &= near(img.getpixel((x, y)), c)
     return ok
+
+
+def near_frame(p):
+    """A pixel of the bare 21:9 frame or its letterbox (red, blue or black): nothing drawn over it."""
+    return any(all(abs(a - b) <= 8 for a, b in zip(p[:3], c)) for c in ((255, 0, 0), (0, 0, 255), (0, 0, 0)))
+
+
+def layout_scale(size):
+    """The on-screen controls' layout unit in pixels: min(density, width / 820) (TouchPad)."""
+    density = int(re.findall(r"density: (\d+)", adb("shell", "wm", "density"))[-1]) / 160
+    return min(density, size[0] / 820)
+
+
+def overlay(size, ex, ey):
+    """The screen pixel of a spot of the on-screen controls' default layout: ex, ey from the nearest
+    edge (negative: from the right or bottom) in layout units (TouchPad.layoutControls)."""
+    s = layout_scale(size)
+    uw, uh = size[0] / s, size[1] / s
+    x = ex if ex >= 0 else uw + ex
+    y = ey if ey >= 0 else uh + ey
+    return round(x * s), round(y * s)
+
+
+def touch(point, ms=None):
+    """A tap, or a finger held still for ms."""
+    if ms is None:
+        adb("shell", "input", "tap", str(point[0]), str(point[1]))
+    else:
+        adb("shell", "input", "swipe", str(point[0]), str(point[1]), str(point[0]), str(point[1]), str(ms))
 
 
 def main():
@@ -135,6 +170,41 @@ def main():
         check(not frame_ok(img, size=(1280, 720)), "21:9 display: the frame is not letterboxed as 16:9")
     check(not frame_ok(img, swapped=True, size=(2520, 1080)), "the pixel checker rejects a swapped 21:9 frame")
 
+    # 3a. The on-screen controls.
+    size = screenshot().size
+    middle = size[0] / layout_scale(size) / 2   # the screen's middle in layout units
+    pad = r"\[host-test\] pad: buttons "
+    cross = overlay(size, -95, -185 + 52)
+    for what, point, ms, bits in (("tap on Cross", cross, None, "04000"), ("Cross held", cross, 500, "04000"),
+                                  ("between Cross and Circle", overlay(size, -95 + 26, -185 + 26), 500, "06000"),
+                                  ("touch pad click", overlay(size, middle, 34), 500, "100000")):
+        adb("logcat", "-c")
+        touch(point, ms)
+        check(wait_log(pad + bits + r" left 128 128", 5) is not None, f"on-screen {what} read as {bits}")
+        check(wait_log(pad + r"00000 left 128 128 right 128 128 l2 0 r2 0", 5) is not None, f"on-screen {what} released")
+    adb("logcat", "-c")
+    touch(overlay(size, 60, 34), 500)
+    check(wait_log(pad + r"00100 left 128 128 right 128 128 l2 255 r2 0", 5) is not None,
+          "on-screen L2: the L2 bit and the trigger fully pulled")
+    # The left stick (radius 75 units, full deflection at 0.58 of it) dragged 60 units right.
+    adb("logcat", "-c")
+    x0, y0 = overlay(size, 220, -95)
+    x1, _ = overlay(size, 280, -95)
+    adb("shell", "input", "swipe", str(x0), str(y0), str(x1), str(y0), "800")
+    check(wait_log(pad + r"00000 left 255 128 ", 5) is not None, "on-screen left stick dragged right: x 255")
+    check(wait_log(pad + r"00000 left 128 128 right 128 128", 5) is not None, "on-screen left stick back at rest")
+    # The menu button: the controls' menu darkens the game; Back closes it and the game goes on.
+    frame_px = (size[0] // 2 - size[0] // 8, size[1] // 2)
+    before = screenshot().getpixel(frame_px)
+    touch(overlay(size, middle - 136, 34))
+    time.sleep(1.0)
+    dim = screenshot().getpixel(frame_px)
+    check(max(dim[:3]) < max(before[:3]) * 0.7, f"the menu button opens the controls' menu over the game ({before} -> {dim})")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    time.sleep(1.0)
+    after = screenshot().getpixel(frame_px)
+    check(abs(max(after[:3]) - max(before[:3])) <= 8 and pid() is not None, f"Back closes the menu, the game stays ({after})")
+
     # 3b. Game controller.
     pad = r"\[host-test\] pad: buttons "
     for key, bits, what in (("BUTTON_A", "04000", "Cross"), ("BUTTON_B", "02000", "Circle"),
@@ -166,6 +236,14 @@ def main():
           "the rumble went to the controller the pad follows (the injecting device, without a vibrator)")
     check(wait_log(r"\[pad\] light bar colour: the controller has no light the host can set", 5) is not None,
           "the light bar colour went to it too (it has no light)")
+
+    # The controller was used: the on-screen controls made way; a touch brings them back.
+    shown_cross = screenshot().getpixel(cross)
+    check(near_frame(shown_cross), f"after the controller, Cross is not drawn ({shown_cross})")
+    touch(overlay(size, middle, size[1] / layout_scale(size) / 2))
+    time.sleep(0.5)
+    shown_cross = screenshot().getpixel(cross)
+    check(not near_frame(shown_cross), f"a touch brings the on-screen controls back ({shown_cross})")
 
     adb("shell", "input", "keyboard", "keyevent", "--duration", "200", "KEYCODE_D")
     check(find_text(PKG, "Host test: press No", 10) is not None, "D: the message dialog shows the game's text")

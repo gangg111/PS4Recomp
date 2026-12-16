@@ -72,6 +72,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private boolean started;
     private FrameLayout root;
     private Gamepads gamepads;
+    private TouchPad touchPad;
+    private GameMenu menu;
+    private Object menuBack;   // the OnBackInvokedCallback while the menu is open (API 33+)
     private final Panel[] panels = new Panel[PANEL_KINDS];
     private StoreIcon storeIcon;
     private int storeIconPos, storeIconLayout;
@@ -87,8 +90,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root = new FrameLayout(this);
         root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+        touchPad = new TouchPad(this, this::openControlsMenu);
+        root.addView(touchPad, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        menu = new GameMenu(this);
+        root.addView(menu, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
         gamepads = new Gamepads(this);
+        menu.padGlyph = () -> gamepads.any() ? 2 : 0;
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (storeIcon != null && (r - l != or - ol || b - t != ob - ot)) v.post(this::placeStoreIcon);
         });
@@ -99,7 +109,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
-        else gamepads.release();
+        else {
+            gamepads.release();
+            touchPad.releaseAll();
+        }
     }
 
     @Override
@@ -113,6 +126,59 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         super.onPause();
         gamepads.listen(false);
         gamepads.release();
+        touchPad.releaseAll();
+    }
+
+    // ---- The on-screen controls' menu (GameMenu) ----
+
+    private static final String[] SHOW_NAMES = {"Until a controller is used", "Always", "Never"};
+
+    private void openControlsMenu() {
+        touchPad.releaseAll();
+        gamepads.release();
+        GameMenu.Screen screen = new GameMenu.Screen("Touch controls");
+        screen.add("Edit layout").activate = () -> { menu.close(); touchPad.startEditing(); };
+        GameMenu.Item show = screen.add("Show controls");
+        show.value = () -> SHOW_NAMES[touchPad.showMode()];
+        show.left = () -> touchPad.setShowMode((touchPad.showMode() + SHOW_NAMES.length - 1) % SHOW_NAMES.length);
+        show.right = () -> touchPad.setShowMode((touchPad.showMode() + 1) % SHOW_NAMES.length);
+        GameMenu.Item opacity = screen.add("Opacity");
+        opacity.amount = () -> (touchPad.opacity() - .2f) / .8f;
+        opacity.setAmount = v -> touchPad.setOpacity(.2f + .8f * Math.max(0f, Math.min(1f, v)));
+        opacity.value = () -> Math.round(touchPad.opacity() * 100) + "%";
+        GameMenu.Item haptics = screen.add("Vibrate on press");
+        haptics.value = () -> touchPad.haptics() ? "On" : "Off";
+        haptics.left = haptics.right = () -> touchPad.setHaptics(!touchPad.haptics());
+        screen.buttons = new String[]{"Back"};
+        screen.pressed = b -> menu.close();
+        menu.open(screen, this::controlsMenuClosed);
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.window.OnBackInvokedCallback back = () -> menu.pad(GameMenu.PAD_BACK);
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+            menuBack = back;
+        }
+    }
+
+    private void controlsMenuClosed() {
+        if (Build.VERSION.SDK_INT >= 33 && menuBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) menuBack);
+        }
+        menuBack = null;
+    }
+
+    /** A controller's key while the menu is open: the d-pad moves, Cross accepts, Circle goes back. */
+    private boolean menuKey(KeyEvent event) {
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP: menu.pad(GameMenu.PAD_UP); break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: menu.pad(GameMenu.PAD_DOWN); break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: menu.pad(GameMenu.PAD_LEFT); break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: menu.pad(GameMenu.PAD_RIGHT); break;
+            case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_DPAD_CENTER: menu.pad(GameMenu.PAD_ACCEPT); break;
+            case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_BACK: menu.pad(GameMenu.PAD_BACK); break;
+            default: break;
+        }
+        return true;
     }
 
     /** Whether a system dialog is open: controllers then drive it, not the game. */
@@ -149,7 +215,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         InputDevice device = event.getDevice();
-        if (!panelOpen() && Gamepads.fromController(event.getSource(), device) && gamepads.key(event)) return true;
+        boolean controller = Gamepads.fromController(event.getSource(), device);
+        if (menu.isOpen() && (controller || event.getKeyCode() == KeyEvent.KEYCODE_BACK)) return menuKey(event);
+        if (!panelOpen() && controller && gamepads.key(event)) {
+            if (gamepads.takeUsed()) touchPad.gamepadUsed();
+            return true;
+        }
         boolean keyboard = device != null && (device.getSources() & InputDevice.SOURCE_KEYBOARD) != 0 &&
                 device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
         int action = event.getAction();
@@ -162,7 +233,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (!panelOpen() && Gamepads.fromController(event.getSource(), event.getDevice()) && gamepads.motion(event)) {
+        // While the menu is open a controller's hat is left to the system, which turns it into d-pad keys.
+        if (!menu.isOpen() && !panelOpen() && Gamepads.fromController(event.getSource(), event.getDevice()) &&
+                gamepads.motion(event)) {
+            if (gamepads.takeUsed()) touchPad.gamepadUsed();
             return true;
         }
         return super.dispatchGenericMotionEvent(event);

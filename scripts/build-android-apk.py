@@ -109,6 +109,10 @@ def main():
         with zipfile.ZipFile(unaligned, "a") as z:
             z.write(dex / "classes.dex", "classes.dex", compress_type=zipfile.ZIP_DEFLATED)
             z.write(lib, "lib/arm64-v8a/libps4title.so", compress_type=zipfile.ZIP_STORED)
+            # The activity's assets (the on-screen controls' fonts, with their licences).
+            for f in sorted((APP / "assets").rglob("*")):
+                if f.is_file():
+                    z.write(f, "assets/" + f.relative_to(APP / "assets").as_posix(), compress_type=zipfile.ZIP_DEFLATED)
             if a.guest_image:
                 z.write(a.guest_image, "assets/guest_image.bin", compress_type=zipfile.ZIP_STORED)
 

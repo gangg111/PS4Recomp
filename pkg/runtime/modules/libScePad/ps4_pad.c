@@ -60,6 +60,9 @@ static ps4_pad_touch_tracker g_touch = {.next_id = 1};
 // The on-screen controls of a touch screen host (ps4_pad_screen_controls): merged like the
 // keyboard, so they never take the pad from a controller.
 static ps4_pad_mapped g_screen = {0, 0, 0, 128, 128, 128, 128};
+// Buttons the on-screen controls pressed since the game last read the pad: a tap shorter than
+// the game's polling interval is still read once.
+static uint32_t g_screen_latch;
 
 static uint64_t get_time_micros(void) {
   struct timespec ts;
@@ -383,6 +386,7 @@ void ps4_pad_release_keys(void) {
 
 void ps4_pad_screen_controls(const ps4_pad_mapped *controls) {
   pthread_mutex_lock(&g_pad_mutex);
+  g_screen_latch |= controls->buttons & ~g_screen.buttons;
   g_screen = *controls;
   pthread_mutex_unlock(&g_pad_mutex);
 }
@@ -683,7 +687,10 @@ int32_t scePadReadState(int32_t handle, OrbisPadData *data) {
       if (pm.ry != 128) ry = pm.ry;
     }
     // The on-screen controls, merged the same way.
-    buttons |= g_screen.buttons;
+    buttons |= g_screen.buttons | g_screen_latch;
+    if (g_screen_latch & ORBIS_PAD_BUTTON_L2) l2 = 255; // a tapped trigger reads fully pulled once
+    if (g_screen_latch & ORBIS_PAD_BUTTON_R2) r2 = 255;
+    g_screen_latch = 0;
     if (g_screen.l2 > l2) l2 = g_screen.l2;
     if (g_screen.r2 > r2) r2 = g_screen.r2;
     if (g_screen.lx != 128) lx = g_screen.lx;

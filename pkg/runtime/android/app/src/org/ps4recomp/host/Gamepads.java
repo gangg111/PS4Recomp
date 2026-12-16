@@ -69,6 +69,18 @@ final class Gamepads implements InputManager.InputDeviceListener {
         }
     }
 
+    private boolean used;
+
+    /** Whether a controller was used (a button, the hat, a stick or trigger past half way) since the last call. */
+    boolean takeUsed() {
+        boolean u = used;
+        used = false;
+        return u;
+    }
+
+    /** Whether a controller has been used since the activity started following them. */
+    boolean any() { return pads.size() > 0; }
+
     /** Nothing stays held (paused, focus lost, a system dialog open). */
     void release() {
         for (int i = 0; i < pads.size(); i++) {
@@ -149,6 +161,7 @@ final class Gamepads implements InputManager.InputDeviceListener {
         if (action == KeyEvent.ACTION_DOWN) p.keys |= bit;
         else p.keys &= ~bit;
         send(event.getDeviceId(), p);
+        if (action == KeyEvent.ACTION_DOWN) used = true;
         return true;
     }
 
@@ -169,6 +182,12 @@ final class Gamepads implements InputManager.InputDeviceListener {
         p.hat = (hx < -0.5f ? BIT_LEFT : 0) | (hx > 0.5f ? BIT_RIGHT : 0) | (hy < -0.5f ? BIT_UP : 0) |
                 (hy > 0.5f ? BIT_DOWN : 0);
         send(event.getDeviceId(), p);
+        // A stick past half way, a trigger past half way or the hat: the player is on the controller
+        // (not a stick resting off centre).
+        if (p.hat != 0 || Math.max(Math.max(Math.abs(p.lx), Math.abs(p.ly)), Math.max(Math.abs(p.rx), Math.abs(p.ry))) > .5f ||
+                Math.max(p.l2, p.r2) > .5f) {
+            used = true;
+        }
         return true;
     }
 

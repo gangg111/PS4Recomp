@@ -130,6 +130,20 @@ apksigner; by default signed with the Android debug key, a test build).
   and controller motion sensors (the virtual pad's motion is reported, as on macOS for a
   controller without them). The `PS4_PAD_CTL` captures are not available (the Vulkan renderer has
   none) and say so; its close and terminate quit as leaving the app does.
+- On-screen controls (`app/.../TouchPad.java`, `GameMenu.java`): a PS4 pad drawn over the game,
+  both sticks, the d-pad, the face buttons, L1 L2 R1 R2, L3 R3, Options and the touch pad click,
+  taken from the author's Need for Speed: Most Wanted Android port (its overlay and menus). Each
+  finger is tracked on its own; a finger between two neighbouring face buttons or d-pad arrows
+  holds both, fingers slide from button to button, a stick belongs to the finger that took it, and
+  a finger whose lift was lost is let go on the next event; pause and focus loss let go of all.
+  The state goes to the pad core as one more input (`nativeScreenControls`, merged like the
+  keyboard), which latches presses so a tap shorter than the game's polling is still read once.
+  Using a controller hides the controls until the screen is touched (the menu can keep them always
+  or never). A menu button opens the controls' menu (edit layout, show, opacity, vibrate on press),
+  drawn like the port's menus; a controller and Back drive it. The editor moves controls on a grid,
+  sizes them (a slider or a pixel at a time) and hides them; positions are kept as distances from
+  the nearest edge, so a layout fits the folded and the unfolded screen. The fonts (Saira, Pirata
+  One, SIL Open Font License, the licences beside them) are packed from `app/assets`.
 - Lifecycle: when the surface is destroyed (the activity is left), the game quits as a quit the
   user asked for (`ps4_host_quit_user`, which waits for a save being written). Progress since the
   last save is lost: pausing the game and keeping it across a new surface is not done.
@@ -189,7 +203,7 @@ game, not to the runtime; the host and the presenter show such a frame on the wh
   `PS4_CAMERA` names one.
 - Native threads that call into Java are detached from the VM when they exit.
 
-Not done: the save data dialog, the on-screen controls. Of the dialogs the device test covers the
+Not done: the save data dialog. Of the dialogs the device test covers the
 message dialog (below); the others and the camera have no device test yet.
 
 #### Building a recompiled title for Android
