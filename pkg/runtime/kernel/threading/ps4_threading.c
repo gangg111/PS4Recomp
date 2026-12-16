@@ -1537,33 +1537,92 @@ static void stall_profile_sample_all(void) {
   }
 }
 
+#endif
+
+// The stall watchdog (PS4_STALL_WATCHDOG=<ms>): when no frame has been presented for that long,
+// it lists every guest thread with the guest address of its last shim call. On macOS it adds the
+// host function each thread is in and can sample a stall profile (PS4_STALL_PROFILE=<ms>); on
+// Linux and Android it adds the kernel thread's state from /proc.
 static _Atomic uint64_t g_last_present_ns;
 
+#if defined(__APPLE__)
 static uint64_t stall_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+#else
+static uint64_t stall_now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// The state letter of /proc/self/task/<tid>/stat (R running, S sleeping, D waiting on I/O), or
+// '?' when it cannot be read.
+static char stall_host_state(pthread_t th, int *tid_out) {
+#if defined(__BIONIC__)
+  const int tid = (int)pthread_gettid_np(th);
+#else
+  (void)th;
+  const int tid = -1;  // glibc has no portable way to name another thread's kernel id
+#endif
+  *tid_out = tid;
+  if (tid <= 0) return '?';
+  char path[64], buf[256];
+  snprintf(path, sizeof(path), "/proc/self/task/%d/stat", tid);
+  FILE *f = fopen(path, "re");
+  if (!f) return '?';
+  const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = 0;
+  const char *close_paren = strrchr(buf, ')');
+  return close_paren && close_paren[1] == ' ' && close_paren[2] ? close_paren[2] : '?';
+}
+#endif
 
 static void stall_dump_threads(double stalled_ms) {
   fprintf(stderr, "[stall] no frame for %.0f ms; guest threads:\n", stalled_ms);
   pthread_mutex_lock(&g_threads_mutex);
   for (RecompThread *t = g_threads; t; t = t->next) {
     if (t->finished || !t->ctx) continue;
+    char host[48];
+#if defined(__APPLE__)
     const char *sym = "?";
-    uint64_t pc = 0;
     mach_port_t port = pthread_mach_thread_np(t->host_thread);
     arm_thread_state64_t st;
     mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
     if (port != MACH_PORT_NULL &&
         thread_get_state(port, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
-      pc = (uint64_t)arm_thread_state64_get_pc(st);
       Dl_info di;
-      if (dladdr((void *)pc, &di) && di.dli_sname) sym = di.dli_sname;
+      if (dladdr((void *)(uintptr_t)arm_thread_state64_get_pc(st), &di) && di.dli_sname) sym = di.dli_sname;
     }
+    snprintf(host, sizeof(host), "%s", sym);
+#else
+    int tid;
+    const char state = stall_host_state(t->host_thread, &tid);
+    snprintf(host, sizeof(host), "tid %d state %c", tid, state);
+#endif
     const GuestContext *run = t->ctx;
     if (t->ctx->mem_base && t->ctx->fs_base) {
       const uint64_t slot = *(const uint64_t *)(t->ctx->mem_base + t->ctx->fs_base + RECOMP_TCB_CTX_SLOT);
       if (slot) run = (const GuestContext *)(uintptr_t)slot;
     }
-    fprintf(stderr, "[stall]   %-28s last shim 0x%llx  mxcsr 0x%x%s  host %s\n", t->name[0] ? t->name : "unnamed",
-            (unsigned long long)run->rip, run->mxcsr, run != t->ctx ? " (fiber)" : "", sym);
+    // A shim call leaves the guest return address on top of the guest stack.
+    const uint64_t from = run->mem_base && run->rsp + 8 <= run->mem_size ? *(const uint64_t *)(run->mem_base + run->rsp) : 0;
+    fprintf(stderr, "[stall]   %-28s last shim 0x%llx from 0x%llx  mxcsr 0x%x%s  host %s\n",
+            t->name[0] ? t->name : "unnamed", (unsigned long long)run->rip, (unsigned long long)from, run->mxcsr,
+            run != t->ctx ? " (fiber)" : "", host);
+    // The callers above it, along the guest frame pointer chain ([rbp] the caller's rbp, [rbp+8]
+    // the return address), as far as it stays inside guest memory and goes up the stack.
+    char chain[160];
+    int len = 0;
+    uint64_t fp = run->rbp;
+    for (int depth = 0; depth < 8 && run->mem_base && fp >= run->rsp && fp + 16 <= run->mem_size; depth++) {
+      const uint64_t *frame = (const uint64_t *)(run->mem_base + fp);
+      const int w = snprintf(chain + len, sizeof(chain) - (size_t)len, " 0x%llx", (unsigned long long)frame[1]);
+      if (w < 0 || (size_t)(len + w) >= sizeof(chain)) break;
+      len += w;
+      if (frame[0] <= fp) break;
+      fp = frame[0];
+    }
+    if (len) fprintf(stderr, "[stall]     callers:%s\n", chain);
   }
   pthread_mutex_unlock(&g_threads_mutex);
 }
@@ -1572,7 +1631,9 @@ static long g_stall_dump_ms, g_stall_prof_ms;
 
 static void *stall_watchdog_main(void *arg) {
   (void)arg;
+#if defined(__APPLE__)
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
   const uint64_t dump_ns = (uint64_t)g_stall_dump_ms * 1000000ull;
   const uint64_t prof_ns = (uint64_t)g_stall_prof_ms * 1000000ull;
   uint64_t reported_for = 0;
@@ -1589,12 +1650,13 @@ static void *stall_watchdog_main(void *arg) {
     const uint64_t last = g_last_present_ns;
     if (!last) continue;
     const uint64_t now = stall_now_ns();
-    if (g_prof_for && prev_wake && now - prev_wake > max_gap) max_gap = now - prev_wake;
-    prev_wake = now;
     if (dump_ns && now - last > dump_ns && reported_for != last) {
       reported_for = last;
       stall_dump_threads((double)(now - last) / 1e6);
     }
+#if defined(__APPLE__)
+    if (g_prof_for && prev_wake && now - prev_wake > max_gap) max_gap = now - prev_wake;
+    prev_wake = now;
     if (!prof_ns) continue;
     if (g_prof_for && g_prof_for != last) {
       stall_profile_cpu_end(g_stall_prof);
@@ -1610,6 +1672,11 @@ static void *stall_watchdog_main(void *arg) {
       }
       stall_profile_sample_all();
     }
+#else
+    (void)prof_ns;
+    (void)prev_wake;
+    (void)max_gap;
+#endif
   }
   return NULL;
 }
@@ -1623,8 +1690,13 @@ static void stall_watchdog_start_once(void) {
   g_stall_prof_ms = p ? atol(p) : 0;
   if (g_stall_dump_ms < 0) g_stall_dump_ms = 0;
   if (g_stall_prof_ms < 0) g_stall_prof_ms = 0;
+#if defined(__APPLE__)
   if (g_stall_prof_ms > 0) g_stall_prof = stall_profile_create(stall_symbolize);
   if (g_stall_prof_ms > 0 && !g_stall_prof) g_stall_prof_ms = 0;
+#else
+  if (g_stall_prof_ms > 0) fprintf(stderr, "[stall] PS4_STALL_PROFILE samples threads with Mach calls: macOS only\n");
+  g_stall_prof_ms = 0;
+#endif
   if (g_stall_dump_ms > 0 || g_stall_prof_ms > 0) {
     pthread_t th;
     pthread_create(&th, NULL, stall_watchdog_main, NULL);
@@ -1642,7 +1714,3 @@ void ps4_stall_watchdog_note_present(void) {
   pthread_once(&g_stall_once, stall_watchdog_start_once);
   g_last_present_ns = stall_now_ns();
 }
-#else
-void ps4_stall_watchdog_arm(void) {}
-void ps4_stall_watchdog_note_present(void) {}
-#endif

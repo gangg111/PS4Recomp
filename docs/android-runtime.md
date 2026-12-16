@@ -109,7 +109,10 @@ apksigner; by default signed with the Android debug key, a test build).
   directory (`ps4_log_set_exit_file`), where `adb shell cat` reads it; before, it went to
   `/dev/null`. Lines `NAME=VALUE` of `env.txt` there become environment variables before the
   runtime starts, for the runtime's debug switches (`PS4_WATCH`, `PS4_TRACE_DMEM=1`, which logs
-  every direct mapping with the guest code that asked for it). `ps4_host_run_main_loop` parks
+  every direct mapping with the guest code that asked for it, and `PS4_STALL_WATCHDOG=<ms>`, which
+  lists every guest thread when no frame has been presented for that long: its last shim, the
+  guest code that called it, the callers along the guest frame pointer chain, and the kernel
+  thread's state from `/proc`; the macOS stall profiler needs Mach calls and stays macOS only). `ps4_host_run_main_loop` parks
   that thread: the activity's UI thread is the event loop.
 - Settings: the system languages come from the activity's locale list; the startup window is an
   `AlertDialog` (language, PS4 Pro mode, vibration, remember), with the texts the macOS window
