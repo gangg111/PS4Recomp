@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// The keyboard to pad layout of ps4_pad.m (README "Keyboard to DualShock 4 Mapping"), driven
+// The keyboard to pad layout of ps4_pad.c (README "Keyboard to DualShock 4 Mapping"), driven
 // through the same entry points the window event pump calls.
 
 #include "ps4_pad.h"

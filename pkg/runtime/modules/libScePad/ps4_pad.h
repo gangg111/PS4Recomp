@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "recomp_runtime.h"
+#include "ps4_pad_map.h"
 #include "ps4_pad_touch.h"
 
 #define ORBIS_PAD_BUTTON_L3        0x0002
@@ -143,12 +144,18 @@ int32_t scePadGetExtControllerInformation(int32_t handle, OrbisPadExtendedContro
 int32_t scePadGetFeatureReport(int32_t handle, uint8_t reportId, void *buffer, size_t size);
 int32_t sceKernelGetOpenPsId(void *psId);
 
-// Host input helper (called by window event pump)
-void ps4_pad_handle_key(unsigned short keyCode, int isDown);
-// A modifier key (Shift, Option) changed: keyCode is the key, modifierFlags the new NSEvent flags.
-void ps4_pad_handle_flags(unsigned short keyCode, uintptr_t modifierFlags);
+// The keyboard to pad layout (README "Keyboard to DualShock 4 Mapping"): a key, by its USB HID
+// usage (page 7), went down or up.
+void ps4_pad_key_hid(uint16_t usage, int isDown);
 // Releases every held key, for when the game window loses the keyboard focus.
 void ps4_pad_release_keys(void);
+// The on-screen controls of a touch screen host, their whole state (ps4_pad_map.h form; sticks at
+// rest 128). Merged into every read like the keyboard: they never take the pad from a controller.
+void ps4_pad_screen_controls(const ps4_pad_mapped *controls);
+// macOS (ps4_pad_mac.m), called by the window's event pump: a key by its virtual key code, and a
+// modifier key (Shift, Option) that changed, keyCode the key, modifierFlags the new NSEvent flags.
+void ps4_pad_handle_key(unsigned short keyCode, int isDown);
+void ps4_pad_handle_flags(unsigned short keyCode, uintptr_t modifierFlags);
 
 // Guest ABI shims
 void shim_scePadInit(GuestContext *ctx);
