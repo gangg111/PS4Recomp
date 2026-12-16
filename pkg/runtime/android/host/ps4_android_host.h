@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // What the files of the Android host layer share (ps4_android_host.c, ps4_android_ui.c,
-// ps4_android_camera.c).
+// ps4_android_camera.c, ps4_pad_android.c).
 
 #ifndef PS4_ANDROID_HOST_H
 #define PS4_ANDROID_HOST_H
@@ -23,5 +23,8 @@ void ps4_android_check(JNIEnv *env);
 // (ps4_android_camera.c) on the activity class, and looks up the Java methods they call.
 bool ps4_android_ui_register(JNIEnv *env, jclass activity_class);
 bool ps4_android_camera_register(JNIEnv *env, jclass activity_class);
+// Registers the native methods of Gamepads.java (ps4_pad_android.c) and looks up the Java methods
+// the pad calls.
+bool ps4_android_pad_register(JNIEnv *env);
 
 #endif // PS4_ANDROID_HOST_H

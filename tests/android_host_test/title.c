@@ -16,7 +16,10 @@
 //      presents a 2520x1080 (21:9) frame, the same halves, as a game rendering 21:9 would;
 //      the first press of D opens a Yes/No message dialog (sceMsgDialogOpen, its parameters in
 //      guest memory as a game passes them), polls it as a game does and logs its result;
-//   4. parks in ps4_host_run_main_loop, as a title's main() does.
+//   4. opens the pad (scePadOpen) and logs every change of the state the game would read
+//      (scePadReadState): buttons, sticks, triggers; the first press of Triangle sets the rumble
+//      (scePadSetVibration) and the light bar (scePadSetLightBar) as a game does, and logs both;
+//   5. parks in ps4_host_run_main_loop, as a title's main() does.
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -28,6 +31,7 @@
 #include "ps4_keyboard.h"
 #include "ps4_common_dialog.h"
 #include "ps4_msg_dialog.h"
+#include "ps4_pad.h"
 #include "recomp_context.h"
 #include "recomp_runtime.h"
 
@@ -169,6 +173,46 @@ static void *keyboard_watch(void *arg) {
     }
 }
 
+static void *pad_watch(void *arg) {
+    (void)arg;
+    if (scePadInit() != 0) {
+        printf("[host-test] pad: init failed\n");
+        return NULL;
+    }
+    const int32_t handle = scePadOpen(1, 0, 0, NULL);
+    if (handle < 0) {
+        printf("[host-test] pad: open failed %d\n", handle);
+        return NULL;
+    }
+    bool rumbled = false;
+    OrbisPadData last;
+    memset(&last, 0, sizeof(last));
+    for (;;) {
+        OrbisPadData d;
+        if (scePadReadState(handle, &d) != 0) {
+            printf("[host-test] pad: read failed\n");
+            return NULL;
+        }
+        if (d.buttons != last.buttons || d.leftStick.x != last.leftStick.x || d.leftStick.y != last.leftStick.y ||
+            d.rightStick.x != last.rightStick.x || d.rightStick.y != last.rightStick.y ||
+            d.analogButtons.l2 != last.analogButtons.l2 || d.analogButtons.r2 != last.analogButtons.r2) {
+            printf("[host-test] pad: buttons %05x left %d %d right %d %d l2 %d r2 %d\n", d.buttons, d.leftStick.x,
+                   d.leftStick.y, d.rightStick.x, d.rightStick.y, d.analogButtons.l2, d.analogButtons.r2);
+            last = d;
+            if ((d.buttons & ORBIS_PAD_BUTTON_TRIANGLE) && !rumbled) {
+                rumbled = true;
+                const OrbisPadVibrationParam v = {200, 100};
+                const OrbisPadColor c = {255, 64, 0, 0};
+                const int rv = scePadSetVibration(handle, &v);
+                const int rl = scePadSetLightBar(handle, &c);
+                printf("[host-test] pad: vibration rc %d light bar rc %d\n", rv, rl);
+            }
+        }
+        const struct timespec ms = {0, 1000000};
+        nanosleep(&ms, NULL);
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     // As the generated main() does.
@@ -192,6 +236,7 @@ int main(int argc, char **argv) {
 
     pthread_t t;
     pthread_create(&t, NULL, keyboard_watch, NULL);
+    pthread_create(&t, NULL, pad_watch, NULL);
     ps4_host_run_main_loop();
     return 0;
 }

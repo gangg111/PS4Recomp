@@ -38,34 +38,39 @@ def wait_log(pattern, timeout=20.0):
     return None
 
 
-def find_node(pkg, resource_id, timeout=15.0):
-    """The centre of the view resource_id of package pkg on the screen, or None."""
+def _find(pkg, match, timeout):
+    """The centres of the views of package pkg on the screen that match (a node predicate), in
+    the order of the view tree; polls until there is one or timeout passes (then [])."""
     end = time.time() + timeout
-    while time.time() < end:
+    while True:
         adb("shell", "uiautomator", "dump", "/data/local/tmp/ps4_ui.xml", check=False)
         xml = adb("shell", "cat", "/data/local/tmp/ps4_ui.xml", check=False)
+        found = []
         if "<hierarchy" in xml:
             for node in ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node"):
-                if node.get("resource-id") == resource_id and node.get("package") == pkg:
+                if node.get("package") == pkg and match(node):
                     x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
-                    return (x0 + x1) // 2, (y0 + y1) // 2
+                    found.append(((x0 + x1) // 2, (y0 + y1) // 2))
+        if found or time.time() >= end:
+            return found
         time.sleep(0.5)
-    return None
+
+
+def find_node(pkg, resource_id, timeout=15.0):
+    """The centre of the view resource_id of package pkg on the screen, or None."""
+    found = _find(pkg, lambda n: n.get("resource-id") == resource_id, timeout)
+    return found[0] if found else None
 
 
 def find_text(pkg, text, timeout=15.0):
     """The centre of a view of package pkg showing exactly text, or None."""
-    end = time.time() + timeout
-    while time.time() < end:
-        adb("shell", "uiautomator", "dump", "/data/local/tmp/ps4_ui.xml", check=False)
-        xml = adb("shell", "cat", "/data/local/tmp/ps4_ui.xml", check=False)
-        if "<hierarchy" in xml:
-            for node in ET.fromstring(xml[xml.index("<hierarchy"):]).iter("node"):
-                if node.get("text") == text and node.get("package") == pkg:
-                    x0, y0, x1, y1 = map(int, re.findall(r"\d+", node.get("bounds")))
-                    return (x0 + x1) // 2, (y0 + y1) // 2
-        time.sleep(0.5)
-    return None
+    found = _find(pkg, lambda n: n.get("text") == text, timeout)
+    return found[0] if found else None
+
+
+def find_class(pkg, cls, timeout=15.0):
+    """The centres of the views of class cls (e.g. android.widget.CheckBox) of package pkg."""
+    return _find(pkg, lambda n: n.get("class") == cls, timeout)
 
 
 def pid(pkg):

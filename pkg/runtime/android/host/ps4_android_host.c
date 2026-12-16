@@ -32,6 +32,7 @@
 #include "ps4_android_host.h"
 #include "ps4_keyboard.h"
 #include "ps4_language.h"
+#include "ps4_pad.h"
 #include "ps4_settings.h"
 #include "ps4_settings_text.h"
 #include "recomp_runtime.h"
@@ -347,6 +348,7 @@ static jboolean JNICALL native_key(JNIEnv *env, jclass cls, jint key, jboolean d
     ps4_keyboard_set_locks(locks);
     if (hid == 0) return JNI_FALSE;
     ps4_keyboard_hid_key(hid, down);
+    ps4_pad_key_hid(hid, down); // the keyboard to pad layout, as on macOS
     return JNI_TRUE;
 }
 
@@ -374,6 +376,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
         "Ljava/lang/String;[Ljava/lang/String;[IIZZZZZZ)V");
     g_show_notice = (*env)->GetMethodID(env, cls, "showNotice", "(Ljava/lang/String;Ljava/lang/String;)V");
     if (!g_show_settings || !g_show_notice) return JNI_ERR;
-    if (!ps4_android_ui_register(env, cls) || !ps4_android_camera_register(env, cls)) return JNI_ERR;
+    if (!ps4_android_ui_register(env, cls) || !ps4_android_camera_register(env, cls) || !ps4_android_pad_register(env))
+        return JNI_ERR;
     return JNI_VERSION_1_6;
 }

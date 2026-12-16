@@ -53,7 +53,8 @@ target_link_libraries(ps4_runtime PUBLIC ps4_vk_video ps4_rt_atrac9
 # The Android host layer (host/, docs/android-runtime.md): object files, so that JNI_OnLoad, which
 # nothing in the title references, is in every title library.
 add_library(ps4_android_host OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_host.c
-            ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_ui.c ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_camera.c)
+            ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_ui.c ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_android_camera.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/host/ps4_pad_android.c)
 target_link_libraries(ps4_android_host PRIVATE ps4_runtime)
 target_include_directories(ps4_android_host PRIVATE ${RT}/vulkan)
 target_compile_options(ps4_android_host PRIVATE -Wall -Wextra -Werror)

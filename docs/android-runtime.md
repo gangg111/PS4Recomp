@@ -58,14 +58,14 @@ the runtime, which the Android host layer implements (`host/ps4_android_ui.c`,
 | libSceCamera | `ps4_camera_capture_open`, `_close`, `_acquire`, `_device_count` (`ps4_camera_capture.m`) |
 
 The link check covers what the runtime calls. Library functions a title imports and that only the
-macOS host layer defines are not referenced by the runtime, and a title links them: `scePad*` (21
-functions) and `sceKernelGetOpenPsId` (`ps4_pad.m`), `sceKeyboard*` (6, `ps4_keyboard.m`),
-`sceSaveDataDialog*` (10, `ps4_savedata_dialog.m`). The keyboard functions (`sceKeyboard*`) are
-now portable (`ps4_keyboard.c`, below).
+macOS host layer defines are not referenced by the runtime, and a title links them:
+`sceSaveDataDialog*` (10, `ps4_savedata_dialog.m`). The pad functions (`scePad*`, 21, and
+`sceKernelGetOpenPsId`) and the keyboard ones (`sceKeyboard*`, 6) were such too; they are now
+portable (`ps4_pad.c`, `ps4_keyboard.c`, below).
 
-#### Settings and keyboard: a portable core and a host part
+#### Settings, keyboard and pad: a portable core and a host part
 
-The startup settings (`libSceSystemService`) and the keyboard (`libScePad`) were Objective-C files
+The startup settings (`libSceSystemService`), the keyboard and the pad (`libScePad`) were Objective-C files
 of which most was portable C. They are split like the GPU backend (`ps4_gpu.h`): a portable core
 every platform builds, and a host part.
 
@@ -73,10 +73,21 @@ every platform builds, and a host part.
 |---|---|---|
 | `ps4_settings.c`, `ps4_settings.h` | `ps4_settings_mac.m` | the user's system languages (`ps4_host_system_language`), the default settings directory (`ps4_host_settings_default_dir`), the startup window (`ps4_host_startup_settings`) and the live settings window |
 | `ps4_keyboard.c`, `ps4_keyboard.h` | `ps4_keyboard_mac.m` | macOS key codes and modifier flags to USB HID codes, into `ps4_keyboard_hid_key`, `ps4_keyboard_set_locks`, `ps4_keyboard_sync_mods` |
+| `ps4_pad.c`, `ps4_pad.h`, `ps4_pad_host.h` | `ps4_pad_mac.m` | the controllers (`ps4_pad_host_read`: GameController, the one used last, its touch pad fingers and motion), rumble (`ps4_pad_host_rumble`, CoreHaptics), the light bar (`ps4_pad_host_lightbar`, `GCDeviceLight`), the `PS4_PAD_CTL` captures and quit, and the keyboard to pad layout by macOS key code (`ps4_pad_handle_key`, `ps4_pad_handle_flags`) |
 
-The core keeps the settings file, the environment overrides, the choice the game reads and the
-keyboard state `sceKeyboardReadState` returns. The macOS parts are not compiled on this machine
-(Windows): the split is checked by reading only, a build on macOS is still owed.
+The macOS key code table is `ps4_mac_keycodes.c` (plain C), which both macOS host parts use. The
+pad's keyboard layout is a table of USB HID codes in the core (`ps4_pad_key_hid`), so the Android
+host feeds it from a hardware keyboard too. Moving the table out showed a bug of the old one: the
+backslash key's comment ended in `\`, which made the next line, the semicolon key, part of the
+comment, so the semicolon never reached the game on macOS. The core also merges the on-screen
+controls of a touch screen host (`ps4_pad_screen_controls`) like the keyboard: they never take the
+pad from a controller. The light bar, a no-op on macOS before, now sets the controller's light.
+
+The core keeps the settings file, the environment overrides, the choice the game reads, the
+keyboard state `sceKeyboardReadState` returns and the pad state `scePadReadState` returns. The
+macOS parts are not compiled on this machine (Windows): the split is checked by reading only, a
+build on macOS and its darwin host tests (`pad_control`, `pad_keyboard`, now built from
+`ps4_pad.c`, `ps4_pad_mac.m` and `ps4_mac_keycodes.c`) are still owed.
 
 #### The Android host layer
 
@@ -99,7 +110,26 @@ apksigner; by default signed with the Android debug key, a test build).
   uses (`ps4_settings_text`), shown on the first launch only (no Option key to bring it back).
   The thread that asked waits for the answer. The Metal options (renderer, MetalFX) are not shown.
 - Keyboard: key events from alphabetic hardware keyboards only (gamepads send key events too),
-  Android key codes to USB HID codes; Caps, Num and Scroll Lock from the event's meta state.
+  Android key codes to USB HID codes; Caps, Num and Scroll Lock from the event's meta state. The
+  keys also drive the pad's keyboard layout (WASD, arrows, Space, as on macOS).
+- Pads (`host/ps4_pad_android.c`, `app/.../Gamepads.java`): the key and joystick events of every
+  game controller (an event or device with the gamepad or joystick source) become that
+  controller's whole state, sent to native code on each change; the pad follows the controller
+  used last (`ps4_pad_select`) and drops one that is removed. Android names face buttons by
+  position (AOSP key layout files: a DualSense's Cross is `BUTTON_A`, Square `BUTTON_X`), so
+  `BUTTON_A`/`B`/`X`/`Y` are Cross, Circle, Square, Triangle on any controller. The d-pad comes as
+  keys or as hat axes, kept apart so that one does not release the other; the triggers from
+  `AXIS_LTRIGGER`/`AXIS_BRAKE` (and `RTRIGGER`/`GAS`) and their keys; the right stick from
+  `AXIS_Z`/`AXIS_RZ`, or `AXIS_RX`/`AXIS_RY` on a controller without Z. Start is Options, Select
+  (and Back from a controller) Options too, a Nintendo pad's Select the touch pad click, as the
+  macOS mapping does. Nothing stays held when the activity pauses or loses focus, and while a
+  system dialog is open the controllers drive the dialog. Rumble plays on the followed
+  controller's vibrators (`VibratorManager`, two motors as two vibrators, a level held as a
+  repeating waveform), the light bar on its RGB light (`LightsManager`); both move with the
+  controller. Not read: the DualSense and DualShock 4 touch pad (a separate Linux input device)
+  and controller motion sensors (the virtual pad's motion is reported, as on macOS for a
+  controller without them). The `PS4_PAD_CTL` captures are not available (the Vulkan renderer has
+  none) and say so; its close and terminate quit as leaving the app does.
 - Lifecycle: when the surface is destroyed (the activity is left), the game quits as a quit the
   user asked for (`ps4_host_quit_user`, which waits for a save being written). Progress since the
   last save is lost: pausing the game and keeping it across a new surface is not done.
@@ -109,7 +139,9 @@ apksigner; by default signed with the Android debug key, a test build).
 `tests/android_host_test` is a test title (`-DPS4_ANDROID_HOST_TEST=ON`) and `run.py` its device
 test: the settings window on the first launch and not on the second, the settings the runtime
 reports, a 1280x720 frame on the screen (read back with screencap from the display that is on),
-keyboard keys as HID codes, a 2520x1080 (21:9) frame the title presents on B, a Yes/No message
+keyboard keys as HID codes, game controller buttons, d-pad, trigger and stick in `scePadReadState`
+(and the keyboard's W as the left stick), a rumble and light bar the title sets on Triangle reaching
+the followed controller, a 2520x1080 (21:9) frame the title presents on B, a Yes/No message
 dialog the title opens on D (`sceMsgDialogOpen` with its parameters in guest memory; the test taps
 No on the screen and the title reads result OK, button 2), and the quit when the activity is left. The frames are in direct memory the title allocates and maps
 (`sceKernelAllocateDirectMemory`, `sceKernelMapDirectMemory`), as a game's display buffers: the
@@ -123,7 +155,11 @@ On a Galaxy Z Fold7 (Snapdragon 8 Elite, Android 17) all 17 checks pass folded (
 Without the presenter change for a new aspect ratio (`docs/shadps4-video-custom-patches.md`) the
 21:9 frame was pillarboxed as 16:9 and two checks fail. The checker rejects frames with their
 halves swapped, and the frame check failed on the black frame of the unallocated address.
-With the message dialog, unfolded, all 20 checks that apply pass. Before it, unfolded (inner
+With the message dialog, unfolded, all 20 checks that apply pass. With the pads, folded, all 42
+checks pass. The controller events are injected (`adb shell input gamepad`, `input joystick`):
+they go through the activity as a controller's do, but not through a kernel driver and key layout
+file, and the injecting device has no vibrator and no light, so rumble and light are checked as
+far as the controller they are sent to. A physical controller has not been tested yet. Before it, unfolded (inner
 display, 2184x1968) all 16 checks that apply there passed: both frames are
 letterboxed, the 21:9 one with taller bars.
 
@@ -153,7 +189,7 @@ game, not to the runtime; the host and the presenter show such a frame on the wh
   `PS4_CAMERA` names one.
 - Native threads that call into Java are detached from the VM when they exit.
 
-Not done: pads (`scePad*`), the save data dialog. Of the dialogs the device test covers the
+Not done: the save data dialog, the on-screen controls. Of the dialogs the device test covers the
 message dialog (below); the others and the camera have no device test yet.
 
 #### Building a recompiled title for Android

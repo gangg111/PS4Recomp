@@ -21,6 +21,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -70,6 +71,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private boolean started;
     private FrameLayout root;
+    private Gamepads gamepads;
     private final Panel[] panels = new Panel[PANEL_KINDS];
     private StoreIcon storeIcon;
     private int storeIconPos, storeIconLayout;
@@ -86,6 +88,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        gamepads = new Gamepads(this);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (storeIcon != null && (r - l != or - ol || b - t != ob - ot)) v.post(this::placeStoreIcon);
         });
@@ -96,6 +99,26 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        else gamepads.release();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        gamepads.listen(true);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        gamepads.listen(false);
+        gamepads.release();
+    }
+
+    /** Whether a system dialog is open: controllers then drive it, not the game. */
+    private boolean panelOpen() {
+        for (Panel p : panels) if (p != null) return true;
+        return false;
     }
 
     private void hideSystemBars() {
@@ -126,6 +149,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         InputDevice device = event.getDevice();
+        if (!panelOpen() && Gamepads.fromController(event.getSource(), device) && gamepads.key(event)) return true;
         boolean keyboard = device != null && (device.getSources() & InputDevice.SOURCE_KEYBOARD) != 0 &&
                 device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
         int action = event.getAction();
@@ -134,6 +158,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!panelOpen() && Gamepads.fromController(event.getSource(), event.getDevice()) && gamepads.motion(event)) {
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     /** The startup settings window (ps4_host_startup_settings); called from a native thread. */

@@ -8,8 +8,8 @@ The device must be awake, unlocked and unfolded or folded as it will be tested. 
 (scripts/build-android-apk.py, package org.ps4recomp.hosttest) is installed with its data cleared,
 so the first launch shows the startup settings window. The checks:
 
-  1. first launch: the settings window is shown; OK stores the choice, and the title logs settings
-     the runtime then reports (language, Pro mode on, vibration off);
+  1. first launch: the settings window is shown; vibration is ticked and OK stores the choice, and
+     the title logs settings the runtime then reports (language, Pro mode on, vibration on);
   2. the 1280x720 frame (left half red, right half blue) is on the screen, letterboxed: read back
      with screencap; the pixel checker is shown to reject the frame with its halves swapped;
   3. hardware keyboard keys reach sceKeyboardReadState as USB HID codes: A (0x04), Shift+A with the
@@ -17,6 +17,13 @@ so the first launch shows the startup settings window. The checks:
      to the display and, on a 21:9 display (the folded Fold7's outer one), fills all of it;
      D makes the title open a Yes/No message dialog: it shows the game's text, tapping No finishes
      it with the result the library reports for No (OK, button 2), and the panel closes;
+  3b. game controller events reach scePadReadState (injected with "adb shell input gamepad" and
+     "input joystick", which go through the activity's dispatch as a controller's do, though not
+     through a kernel driver and key layout file): A, B, X, Y as Cross, Circle, Square, Triangle,
+     the d-pad, L2 with its trigger fully pulled, Start and Select as Options, the left stick; the
+     keyboard's W pushes the left stick up (the keyboard to pad layout); Triangle makes the title set
+     a rumble and a light bar colour, which the host sends to the controller the pad follows: the
+     injecting device has neither, and the host says so;
   4. a second launch shows no settings window (the choice is stored) and logs the same settings;
   5. leaving the activity (HOME) quits the game: the host logs it and the process ends.
 """
@@ -31,7 +38,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from android_adb import adb, check, failures, finish, install_clean, log, require_awake, wait_log  # noqa: E402
-from android_adb import find_node as find_node_of, find_text, pid as pid_of  # noqa: E402
+from android_adb import find_class, find_node as find_node_of, find_text, pid as pid_of  # noqa: E402
 
 PKG = "org.ps4recomp.hosttest"
 ACTIVITY = PKG + "/org.ps4recomp.host.GameActivity"
@@ -92,10 +99,14 @@ def main():
     adb("shell", "am", "start", "-n", ACTIVITY)
     ok_button = find_node("android:id/button1")
     check(ok_button is not None, "first launch shows the settings window")
+    boxes = find_class(PKG, "android.widget.CheckBox", 5)  # Pro mode, vibration, remember
+    check(len(boxes) == 3, f"the settings window has three check boxes ({len(boxes)})")
+    if len(boxes) == 3:
+        adb("shell", "input", "tap", str(boxes[1][0]), str(boxes[1][1]))
     if ok_button:
         adb("shell", "input", "tap", str(ok_button[0]), str(ok_button[1]))
     m = wait_log(r"\[host-test\] settings: language (\d+), pro (\d), vibration (\d)")
-    check(m is not None and m.group(2) == "1" and m.group(3) == "0",
+    check(m is not None and m.group(2) == "1" and m.group(3) == "1",
           f"settings reported after OK: {m.group(0) if m else 'none'}")
     first = m.group(0) if m else None
 
@@ -123,6 +134,38 @@ def main():
     if abs(w / h - 2520 / 1080) < 0.01:
         check(not frame_ok(img, size=(1280, 720)), "21:9 display: the frame is not letterboxed as 16:9")
     check(not frame_ok(img, swapped=True, size=(2520, 1080)), "the pixel checker rejects a swapped 21:9 frame")
+
+    # 3b. Game controller.
+    pad = r"\[host-test\] pad: buttons "
+    for key, bits, what in (("BUTTON_A", "04000", "Cross"), ("BUTTON_B", "02000", "Circle"),
+                            ("BUTTON_X", "08000", "Square"), ("DPAD_UP", "00010", "Up"),
+                            ("BUTTON_START", "00008", "Options"), ("BUTTON_SELECT", "00008", "Options")):
+        adb("logcat", "-c")
+        adb("shell", "input", "gamepad", "keyevent", "--duration", "300", "KEYCODE_" + key)
+        check(wait_log(pad + bits + r" left 128 128 right 128 128 l2 0 r2 0", 5) is not None,
+              f"controller {key} read as {what} ({bits})")
+        check(wait_log(pad + r"00000 left 128 128", 5) is not None, f"controller {key} released")
+    adb("logcat", "-c")
+    adb("shell", "input", "gamepad", "keyevent", "--duration", "300", "KEYCODE_BUTTON_L2")
+    check(wait_log(pad + r"00100 left 128 128 right 128 128 l2 255 r2 0", 5) is not None,
+          "controller L2: the L2 bit and the trigger fully pulled")
+    adb("logcat", "-c")
+    adb("shell", "input", "joystick", "motionevent", "MOVE", "1", "0")
+    check(wait_log(pad + r"00000 left 255 128 right 128 128", 5) is not None, "left stick right read as x 255")
+    adb("shell", "input", "joystick", "motionevent", "MOVE", "0", "0")
+    check(wait_log(pad + r"00000 left 128 128 right 128 128", 5) is not None, "left stick back at rest")
+    adb("logcat", "-c")
+    adb("shell", "input", "keyboard", "keyevent", "--duration", "300", "KEYCODE_W")
+    check(wait_log(pad + r"00000 left 128 0 ", 5) is not None, "keyboard W pushes the left stick up")
+    adb("logcat", "-c")
+    adb("shell", "input", "gamepad", "keyevent", "--duration", "300", "KEYCODE_BUTTON_Y")
+    check(wait_log(pad + r"01000 ", 5) is not None, "controller Y read as Triangle")
+    check(wait_log(r"\[host-test\] pad: vibration rc 0 light bar rc 0", 5) is not None,
+          "scePadSetVibration and scePadSetLightBar succeed")
+    check(wait_log(r"\[pad\] rumble: controller -1 has no vibrator", 5) is not None,
+          "the rumble went to the controller the pad follows (the injecting device, without a vibrator)")
+    check(wait_log(r"\[pad\] light bar colour: the controller has no light the host can set", 5) is not None,
+          "the light bar colour went to it too (it has no light)")
 
     adb("shell", "input", "keyboard", "keyevent", "--duration", "200", "KEYCODE_D")
     check(find_text(PKG, "Host test: press No", 10) is not None, "D: the message dialog shows the game's text")
