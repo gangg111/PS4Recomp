@@ -148,11 +148,14 @@ apksigner; by default signed with the Android debug key, a test build).
   The state goes to the pad core as one more input (`nativeScreenControls`, merged like the
   keyboard), which latches presses so a tap shorter than the game's polling is still read once.
   Using a controller hides the controls until the screen is touched (the menu can keep them always
-  or never). A menu button opens the controls' menu (edit layout, show, opacity, vibrate on press),
-  drawn like the port's menus; a controller and Back drive it. The editor moves controls on a grid,
+  or never). A menu button opens the controls' menu (edit layout, show, opacity, vibrate on press,
+  frame rate), drawn like the port's menus; a controller and Back drive it. The editor moves controls on a grid,
   sizes them (a slider or a pixel at a time) and hides them; positions are kept as distances from
   the nearest edge, so a layout fits the folded and the unfolded screen. The fonts (Saira, Pirata
   One, SIL Open Font License, the licences beside them) are packed from `app/assets`.
+  The frame rate readout (on by default, under the touch pad) shows the game's frames a second:
+  the flips it submitted (`g_ps4_videoout_flip_count`, read through `nativeFlipCount`) over the
+  last half second, shown whether or not the controls are, green from 55, amber from 28, red below.
 - Lifecycle: when the surface is destroyed (the activity is left), the game quits as a quit the
   user asked for (`ps4_host_quit_user`, which waits for a save being written). Progress since the
   last save is lost: pausing the game and keeping it across a new surface is not done.

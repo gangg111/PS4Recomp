@@ -63,6 +63,11 @@ final class TouchPad extends View {
     private boolean editing, hiddenByGamepad;
     private int showMode;
     private boolean haptics;
+    // The frame rate readout: game frames (flips) a second, measured over half a second.
+    private boolean showFps;
+    private int fps = -1;
+    private long fpsFlips, fpsTime;
+    private final Runnable fpsTick = this::measureFps;
     // The state last sent to the pad.
     private int sentBits = -1;
     private float sentLx, sentLy, sentRx, sentRy;
@@ -73,6 +78,7 @@ final class TouchPad extends View {
         prefs = context.getSharedPreferences("touch_controls_v1", Context.MODE_PRIVATE);
         showMode = prefs.getInt("show", SHOW_AUTO);
         haptics = prefs.getBoolean("haptics", true);
+        showFps = prefs.getBoolean("fps", true);
         setAlpha(prefs.getFloat("opacity", 1f));
         setContentDescription("Game controls");
         setHapticFeedbackEnabled(true);
@@ -101,6 +107,38 @@ final class TouchPad extends View {
     }
     boolean haptics() { return haptics; }
     void setHaptics(boolean on) { haptics = on; prefs.edit().putBoolean("haptics", on).apply(); }
+    boolean showFps() { return showFps; }
+    void setShowFps(boolean on) {
+        showFps = on;
+        prefs.edit().putBoolean("fps", on).apply();
+        removeCallbacks(fpsTick);
+        fps = -1;
+        if (on && isAttachedToWindow()) measureFps();
+        invalidate();
+    }
+
+    // ---- Frame rate ----------------------------------------------------------------------------------------
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (showFps) measureFps();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(fpsTick);
+        super.onDetachedFromWindow();
+    }
+
+    private void measureFps() {
+        long flips = GameActivity.nativeFlipCount(), now = android.os.SystemClock.elapsedRealtimeNanos();
+        if (fpsTime != 0 && now > fpsTime) {
+            int value = Math.round((flips - fpsFlips) * 1e9f / (now - fpsTime));
+            if (value != fps) { fps = value; invalidate(); }
+        }
+        fpsFlips = flips;
+        fpsTime = now;
+        postDelayed(fpsTick, 500);
+    }
 
     /** A controller was used: in the automatic mode the controls make way until the screen is touched. */
     void gamepadUsed() {
@@ -225,7 +263,20 @@ final class TouchPad extends View {
             canvas.restore();
         }
         if (editing) drawEditorPanel(canvas);
+        else if (showFps && fps >= 0) drawFps(canvas);
         canvas.restore();
+    }
+
+    /** The frame rate, centred under the touch pad (or at the top when the touch pad is not shown). */
+    private void drawFps(Canvas canvas) {
+        float y = 26;
+        for (Control c : controls) if (c.shape == TOUCH_PAD && shown(c)) y = c.area.bottom + 18;
+        String value = fps + " FPS";
+        text.setTextSize(15);
+        float w = text.measureText(value) + 18, x = getWidth() / scale / 2;
+        fill.setColor(0x8C141C26);
+        canvas.drawRoundRect(x - w / 2, y - 12, x + w / 2, y + 12, 12, 12, fill);
+        panelText(canvas, value, x, y, 15, fps >= 55 ? 0xFF8CE99A : fps >= 28 ? 0xFFFFD18A : 0xFFFF8A80, Paint.Align.CENTER);
     }
 
     private void drawControl(Canvas canvas, Control c) {

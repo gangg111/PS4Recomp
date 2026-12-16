@@ -176,6 +176,15 @@ static void JNICALL native_surface_lost(JNIEnv *env, jclass cls) {
     ps4_host_quit_user(0); // on the UI thread: returns at once, the wait runs on a thread of its own
 }
 
+// The overlay's frame rate readout reads the game's flip count.
+extern volatile uint64_t g_ps4_videoout_flip_count;
+
+static jlong JNICALL native_flip_count(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return (jlong)__atomic_load_n(&g_ps4_videoout_flip_count, __ATOMIC_RELAXED);
+}
+
 // Settings.
 
 int ps4_host_system_language(uint32_t set) {
@@ -396,6 +405,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
          "(Landroid/app/Activity;Landroid/view/Surface;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V",
          (void *)native_start},
         {"nativeSurfaceLost", "()V", (void *)native_surface_lost},
+        {"nativeFlipCount", "()J", (void *)native_flip_count},
         {"nativeSettingsChosen", "(IZZZ)V", (void *)native_settings_chosen},
         {"nativeNoticeClosed", "()V", (void *)native_notice_closed},
         {"nativeKey", "(IZI)Z", (void *)native_key},

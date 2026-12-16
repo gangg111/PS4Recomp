@@ -61,6 +61,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeStart(Activity activity, android.view.Surface surface, String appDir,
                                            String dataDir, String[] locales);
     private static native void nativeSurfaceLost();
+    /** Frames the game has flipped so far (sceVideoOutSubmitFlip and GPU flips). */
+    static native long nativeFlipCount();
     private static native void nativeSettingsChosen(int lang, boolean pro, boolean vibration, boolean remember);
     private static native void nativeNoticeClosed();
     private static native boolean nativeKey(int keyCode, boolean down, int metaState);
@@ -151,6 +153,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         GameMenu.Item haptics = screen.add("Vibrate on press");
         haptics.value = () -> touchPad.haptics() ? "On" : "Off";
         haptics.left = haptics.right = () -> touchPad.setHaptics(!touchPad.haptics());
+        GameMenu.Item fps = screen.add("Frame rate");
+        fps.value = () -> touchPad.showFps() ? "On" : "Off";
+        fps.left = fps.right = () -> touchPad.setShowFps(!touchPad.showFps());
         screen.buttons = new String[]{"Back"};
         screen.pressed = b -> menu.close();
         menu.open(screen, this::controlsMenuClosed);
