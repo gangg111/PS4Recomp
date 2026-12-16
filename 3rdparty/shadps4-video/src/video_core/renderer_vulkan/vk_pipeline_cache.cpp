@@ -6,6 +6,8 @@
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
+#include "compat/guest_memory.h"
+#include "core/memory.h"
 #include "core/emulator_settings.h"
 #include "core/guest_address.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -344,7 +346,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 
 PipelineCache::~PipelineCache() = default;
 
+// The shader recompiler reads guest memory (fetch shader code, SRT tables) through the reader
+// installed on its thread, not through pointers as shadPS4's does. The reader copies from the
+// guest's physical pages and fails where the range has none.
+static bool ReadGuestBacking(void*, u64 addr, void* dst, u64 size) {
+    return Core::Memory::Instance()->TryReadBacking(addr, dst, size);
+}
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params) {
+    // One draw's reads: the scope's end drops the code read, which the guest may overwrite.
+    GcnShim::GuestMemoryScope guest_memory{ReadGuestBacking, nullptr};
     draw_indirect_params = params;
     if (!RefreshGraphicsKey()) {
         return nullptr;
@@ -375,6 +386,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
+    GcnShim::GuestMemoryScope guest_memory{ReadGuestBacking, nullptr};
     if (!RefreshComputeKey()) {
         return nullptr;
     }

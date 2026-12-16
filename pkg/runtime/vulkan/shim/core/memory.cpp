@@ -106,6 +106,22 @@ void MemoryManager::CopySparseMemory(VAddr source, u8* dest, u64 size) {
     }
 }
 
+bool MemoryManager::TryReadBacking(VAddr source, void* dest, u64 size) const {
+    u8* dst = static_cast<u8*>(dest);
+    while (size) {
+        u8* host = nullptr;
+        const u64 n = ps4_guest_backing(source, size, &host);
+        if (!n) {
+            return false;
+        }
+        std::memcpy(dst, host, n);
+        size -= n;
+        source += n;
+        dst += n;
+    }
+    return true;
+}
+
 bool MemoryManager::TryWriteBacking(void* address, const void* data, u64 size) {
     VAddr addr = std::bit_cast<VAddr>(address);
     const u8* src = static_cast<const u8*>(data);

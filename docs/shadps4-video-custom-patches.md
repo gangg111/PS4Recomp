@@ -272,3 +272,17 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Why**: a failure thrown on the command processor's coroutines reaches the terminate handler
   without the caller's frames, so the tombstone showed `vk_platform.h:66` for every `Check`. With
   the caller in the message the failing arena allocation above was found from one log line.
+
+#### Guest memory reader for shader translation
+
+- **Change**: `video_core/renderer_vulkan/vk_pipeline_cache.cpp`. `GetGraphicsPipeline` and
+  `GetComputePipeline` install a `GcnShim::GuestMemoryScope` whose reader copies from the guest's
+  physical pages (`Core::MemoryManager::TryReadBacking`, new in the memory facade, false where
+  part of the range has none). The scope ends with the call, which drops the code it read, so a
+  fetch shader the guest rewrites at the same address is read again on the next draw.
+- **Why**: the shader recompiler reads fetch shader code and SRT tables through the reader on
+  its thread, not through pointers as shadPS4's does, and nothing installed one on the command
+  processor's thread: Gran Turismo 7's first vertex shader stopped with "Fetch shader at
+  0x1006bcb0f0 is not readable".
+- **Test**: Gran Turismo 7 on the Fold7 compiles its first graphics pipelines and keeps
+  submitting flips; before the change the first draw with a fetch shader failed.

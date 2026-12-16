@@ -80,6 +80,10 @@ public:
     /// physical pages reads as zeros.
     void CopySparseMemory(VAddr source, u8* dest, u64 size);
 
+    /// Copies guest [source, source + size) to dest through the host view. False, with dest
+    /// partly written, when part of the range has no physical pages.
+    bool TryReadBacking(VAddr source, void* dest, u64 size) const;
+
     /// Writes data to guest memory at address (a guest address) through the host view, also
     /// where the guest view is write-protected. False when address has no physical pages; the
     /// write stops where the physical pages end, as shadPS4's.
