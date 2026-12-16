@@ -6,6 +6,7 @@
 #include "ps4_log.h"
 #include "ps4_quit.h"
 #include "ps4_guest_fault.h"
+#include "ps4_high_window.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -414,7 +415,8 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
 
   // Without a size asked for, the largest reservation the host's address space takes, from 2 TB
   // down by halves (to 64 GB, where the user memory pools begin): 2 TB on macOS, 128 GB with
-  // Android's 39-bit address space (a 256 GB one lands below guest address 256 GB).
+  // Android's 39-bit address space (a 256 GB one lands below guest address 256 GB). An Android
+  // title takes the high window's guest space first (below).
   bool fit_default = guest_mem_sz == 0;
   if (guest_mem_sz == 0) {
     // PS4 virtual address space:
@@ -436,8 +438,29 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
 
   // HLE modules tell host pointers from guest addresses by range ([mem_base, mem_base + size)
   // vs. [0, size)), so the host mapping must lie above every guest address.
-  uint8_t *mem;
-  for (;;) {
+  uint8_t *mem = MAP_FAILED;
+  // An Android title's guest space is the high window's (ps4_high_window.h): the build moved the
+  // PS4 addresses its code names below PS4_HIGH_WINDOW_GUEST_TOP. Without it the largest
+  // reservation below is taken, and those addresses are out of reach (their mappings fail).
+  bool high_window = false;
+#if defined(__ANDROID__)
+  if (fit_default) {
+    mem = (uint8_t *)mmap((void *)(uintptr_t)PS4_HIGH_WINDOW_GUEST_TOP, PS4_HIGH_WINDOW_GUEST_TOP,
+                          PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | GUEST_MAP_NORESERVE, -1, 0);
+    if (mem != MAP_FAILED && (uintptr_t)mem >= PS4_HIGH_WINDOW_GUEST_TOP) {
+      high_window = true;
+      guest_mem_sz = PS4_HIGH_WINDOW_GUEST_TOP;
+    } else {
+      fprintf(stderr, "[ps4-recomp] the high window's guest space (0x%llx bytes at 0x%llx) is not free "
+                      "(got %p): the game's high addresses will not map\n",
+              (unsigned long long)PS4_HIGH_WINDOW_GUEST_TOP, (unsigned long long)PS4_HIGH_WINDOW_GUEST_TOP,
+              mem == MAP_FAILED ? NULL : (void *)mem);
+      if (mem != MAP_FAILED) munmap(mem, PS4_HIGH_WINDOW_GUEST_TOP);
+      mem = MAP_FAILED;
+    }
+  }
+#endif
+  while (!high_window) {
     mem = (uint8_t *)mmap((void *)(uintptr_t)guest_mem_sz, guest_mem_sz, PROT_READ | PROT_WRITE,
                           MAP_ANON | MAP_PRIVATE | GUEST_MAP_NORESERVE, -1, 0);
     bool below = mem != MAP_FAILED && (uintptr_t)mem < guest_mem_sz;
@@ -543,13 +566,23 @@ GuestContext *recomp_init_runtime(size_t guest_mem_sz, const uint8_t *elf_image,
   }
 
   // Also register the user pool area [0x1000000000 .. guest_mem_sz) as free
-  // extents
-  if (guest_mem_sz > 0x1000000000ULL) {
+  // extents. With the high window the pools take [32 GiB, PS4_HIGH_WINDOW_POOL_END) and the rest
+  // is reserved: only fixed mappings (the game's moved and its own addresses) go there.
+  if (guest_mem_sz > 0x1000000000ULL || high_window) {
     GuestVMExtent *pool_extent =
         (GuestVMExtent *)calloc(1, sizeof(GuestVMExtent));
-    pool_extent->addr = 0x1000000000ULL;
-    pool_extent->size = guest_mem_sz - 0x1000000000ULL;
+    pool_extent->addr = high_window ? 0x800000000ULL : 0x1000000000ULL;
+    pool_extent->size = (high_window ? PS4_HIGH_WINDOW_POOL_END : guest_mem_sz) - pool_extent->addr;
     pool_extent->is_free = true;
+    if (high_window) {
+      GuestVMExtent *window = (GuestVMExtent *)calloc(1, sizeof(GuestVMExtent));
+      window->addr = PS4_HIGH_WINDOW_POOL_END;
+      window->size = guest_mem_sz - PS4_HIGH_WINDOW_POOL_END;
+      window->is_reserved = true;
+      snprintf(window->name, sizeof(window->name), "high window reserved");
+      pool_extent->next = window;
+      window->prev = pool_extent;
+    }
     GuestVMExtent *tail = ctx->vm_extents;
     while (tail && tail->next)
       tail = tail->next;

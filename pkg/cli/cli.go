@@ -472,6 +472,20 @@ func Execute(args []string) (err error) {
 		}
 	}
 
+	// Android's 39-bit address space ends the guest space at 160 GiB: move the PS4 addresses
+	// near the top of the user space that the code names into it (emitter.RelocateHighWindow).
+	var highWindow *emitter.HighWindowReport
+	if cfg.Target == targetAndroid {
+		hwStart := time.Now()
+		highWindow, err = emitter.RelocateHighWindow(loaded, d, entries)
+		if err != nil {
+			return err
+		}
+		logf("             High window: %d immediates moved down by 0x%x, %d kept, %d page-aligned data qwords | Time: %v\n",
+			highWindow.Moved(), uint64(emitter.HighWindowShift), len(highWindow.Sites)-highWindow.Moved(),
+			highWindow.DataQwords, time.Since(hwStart).Round(time.Millisecond))
+	}
+
 	if ctx.Err() != nil {
 		return errBuildCancelled
 	}
@@ -606,6 +620,15 @@ func Execute(args []string) (err error) {
 	hlePath := filepath.Join(cfg.OutDir, "hle_report.txt")
 	if err := hle.WriteFile(hlePath); err != nil {
 		return fmt.Errorf("failed to write HLE report: %w", err)
+	}
+	if highWindow != nil {
+		var buf bytes.Buffer
+		if err := highWindow.Write(&buf); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(cfg.OutDir, "high_window.txt"), buf.Bytes(), 0o644); err != nil {
+			return fmt.Errorf("failed to write the high window report: %w", err)
+		}
 	}
 	logPrint(hle.SyscallSummary())
 	logf("             Unresolved imports bound to the abort stub: %d calls, %d data (GLOB_DAT/R_64)\n",

@@ -104,7 +104,12 @@ apksigner; by default signed with the Android debug key, a test build).
   internal files dir) and runs the title's `main()` on its own thread. stdout and stderr reach
   logcat through the runtime's log pipe (`core/ps4_log.c`): the runtime redirects them when the
   library loads, so the host must not redirect them again (a second redirection ends the first
-  pipe, whose drain thread then points fd 1 and 2 back at `/dev/null`). `ps4_host_run_main_loop` parks
+  pipe, whose drain thread then points fd 1 and 2 back at `/dev/null`). What is written after the
+  last drain, the crash handler's report above all, goes to `last_exit_log.txt` beside the game
+  directory (`ps4_log_set_exit_file`), where `adb shell cat` reads it; before, it went to
+  `/dev/null`. Lines `NAME=VALUE` of `env.txt` there become environment variables before the
+  runtime starts, for the runtime's debug switches (`PS4_WATCH`, `PS4_TRACE_DMEM=1`, which logs
+  every direct mapping with the guest code that asked for it). `ps4_host_run_main_loop` parks
   that thread: the activity's UI thread is the event loop.
 - Settings: the system languages come from the activity's locale list; the startup window is an
   `AlertDialog` (language, PS4 Pro mode, vibration, remember), with the texts the macOS window
@@ -288,6 +293,32 @@ writes the CMake project only. `-run`, `-standalone` and `-asan` are macOS only.
   largest reservation, from 2 TB down by halves, that lands above the guest addresses: 2 TB on
   macOS as before, 128 GiB on the Fold7 (flexible memory below 32 GiB and memory pools from
   64 GiB, as on macOS). `MAP_NORESERVE`: the reservation is address space, not memory.
+  An Android title takes the high window's 160 GiB guest space first (below).
+- High window (`pkg/emitter/highwindow.go`, `core/ps4_high_window.h`): PS4 games name addresses
+  near the top of the PS4 user space, which a 39-bit host cannot reach: Gran Turismo 7's malloc
+  maps `MAP_FIXED` at 0xe3ffffc000 and keeps three 32 GiB heap arenas from 0xe400000000 (before,
+  that mapping failed with ENOMEM and the game stopped at its first allocation). For
+  `-target android-arm64` the build moves the PS4 range [0xE000000000, 0xFC00000000] down by
+  0xD800000000 (27 times 32 GiB), to [32 GiB, 144 GiB], in the only place such addresses come
+  from: the 64-bit immediates of `MOV r64, imm64`. An immediate moves when it is a 16 KiB page
+  boundary (or the byte before one, or the negation of either: an offset from a base) and the
+  code is seen using it as an address: following the value through register copies and branches
+  of its function, a memory operand, ADD, SUB, CMP or a call argument uses it, or a load of a
+  global it was stored to does. A use as a mask (TEST or a bit test of it, AND, OR or XOR of it
+  into other bits) keeps it, and so does finding no use: a moved mask would compute wrong results
+  without a sign, while an address left in place faults at once, above 39 bits. The build writes
+  every site and the reason to `high_window.txt` and counts page-aligned window values in data,
+  which are not moved. Gran Turismo 7: 41 moved (the heap's fixed page and bases, 34 offsets from
+  the heap base, libc's PS4 user maximum 0xfbffc00000), 4 kept (two packed values, a bit test of
+  0xfc00000000, and 0xfc00000000 stored among pairs of 32-bit sizes). The shift keeps differences
+  and alignments up to 32 GiB. The moved range overlaps PS4 addresses code uses as they are: Gran
+  Turismo 7 maps its GPU memory at 0x1000000000 (64 GiB). With this shift the arenas begin at 48,
+  80 and 112 GiB and grow up by at most the console's 5.5 GiB of direct memory, so they do not
+  meet it; a shift of 0xD400000000 put the first arena at 64 GiB, and the GPU mapping replaced
+  the heap's first pages (the free lists read zero and the game read its own code as pointers).
+  The runtime reserves 160 GiB at 0x2800000000 (measured in the app process on the Fold7; 176 GiB
+  does not fit), takes [32 GiB, 44 GiB) for the user pools and keeps the rest for fixed mappings.
+  macOS builds are unchanged.
 
 `tests/android_title_test/run.py` installs a title's APK, confirms the settings window and checks
 the log. hello_world.elf, on the Fold7: the guest image is mapped from the APK
