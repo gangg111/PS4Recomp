@@ -11,6 +11,9 @@ the APK. A recompiled game's guest memory image (--guest-image, its guest_image.
 asset guest_image.bin, also stored uncompressed and 16 KiB aligned: the runtime maps it from the
 APK (pkg/runtime/android/host/ps4_android_host.c). The APK is signed with the given keystore, by default the Android debug keystore
 (~/.android/debug.keystore): a test build, not a release.
+
+--icon is the launcher icon's foreground layer, a PNG of 108 dp (ps4-recomp writes one, 432 px,
+from the game's icon): it becomes an adaptive icon on a black background.
 """
 
 import argparse
@@ -70,6 +73,7 @@ def main():
     ap.add_argument("--ks-pass", default="pass:android", help="apksigner --ks-pass value")
     ap.add_argument("--ks-alias", default="androiddebugkey")
     ap.add_argument("--strip", help="llvm-strip to drop the library's debug sections with")
+    ap.add_argument("--icon", help="launcher icon foreground layer (PNG, 108 dp square)")
     a = ap.parse_args()
 
     sdk = find_sdk(a.sdk)
@@ -81,6 +85,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ps4apk-") as tmp:
         tmp = Path(tmp)
         manifest = (APP / "AndroidManifest.xml").read_text(encoding="utf-8")
+        manifest = manifest.replace("@ICON@", '\n        android:icon="@mipmap/ic_launcher"' if a.icon else "")
         for k, v in {"@PACKAGE@": a.package, "@LABEL@": a.label, "@VERSION_CODE@": a.version_code,
                      "@VERSION_NAME@": a.version_name}.items():
             manifest = manifest.replace(k, v.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;"))
@@ -95,9 +100,27 @@ def main():
         run([tool(build_tools, "d8"), "--release", "--min-api", "30", "--lib", android_jar, "--output", dex,
              *sorted(classes.rglob("*.class"))])
 
+        flats = []
+        if a.icon:
+            res = tmp / "res"
+            (res / "drawable-nodpi").mkdir(parents=True)
+            (res / "mipmap-anydpi").mkdir()
+            shutil.copy(a.icon, res / "drawable-nodpi" / "ic_launcher_foreground.png")
+            (res / "mipmap-anydpi" / "ic_launcher.xml").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                '    <background android:drawable="@android:color/black" />\n'
+                '    <foreground android:drawable="@drawable/ic_launcher_foreground" />\n'
+                '</adaptive-icon>\n', encoding="utf-8")
+            compiled = tmp / "compiled"
+            compiled.mkdir()
+            for f in sorted(p for p in res.rglob("*") if p.is_file()):
+                run([tool(build_tools, "aapt2"), "compile", "-o", compiled, f])
+            flats = sorted(compiled.glob("*.flat"))
+
         base = tmp / "base.apk"
         run([tool(build_tools, "aapt2"), "link", "-o", base, "--manifest", tmp / "AndroidManifest.xml",
-             "-I", android_jar])
+             "-I", android_jar, *flats])
 
         lib = Path(a.lib)
         if a.strip:

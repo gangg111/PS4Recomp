@@ -59,6 +59,9 @@ type Config struct {
 	Target string
 	// NDK is the Android NDK of an android-arm64 build (default: ANDROID_NDK_HOME, ANDROID_NDK_ROOT).
 	NDK string
+	// Icon is the PNG an android-arm64 build's launcher icon is made from (default: the
+	// game's sce_sys/icon0.png).
+	Icon string
 	// JSON emits progress as JSON lines on stdout; the human log goes to stderr.
 	JSON bool
 	// PatchFile is a shadPS4-format patch XML; Patches are the names of its sets to apply to
@@ -110,6 +113,7 @@ Options:
       -target <platform>  Platform of the recompiled program: macos-arm64 or android-arm64
                           (default: "macos-arm64"); android-arm64 builds an APK with the Android NDK
       -ndk <dir>          Android NDK for android-arm64 (default: ANDROID_NDK_HOME, ANDROID_NDK_ROOT)
+      -icon <png>         Launcher icon of an android-arm64 APK (default: the game's sce_sys/icon0.png)
       -patches <xml>      shadPS4-format patch XML to apply to the executable before analysis
       -patch <name>       Name of a patch set in -patches to apply (repeatable)
   -h, -help               Show this help message
@@ -130,6 +134,7 @@ func normalizeArgs(args []string) ([]string, []string) {
 		"-patch": true, "--patch": true,
 		"-target": true, "--target": true,
 		"-ndk": true, "--ndk": true,
+		"-icon": true, "--icon": true,
 	}
 
 	for i := 0; i < len(args); i++ {
@@ -196,6 +201,7 @@ func ParseArgs(args []string) (*Config, error) {
 	fs.BoolVar(&cfg.TSO, "tso", cfg.TSO, "x86 memory ordering: acquire/release for non-stack guest memory")
 	fs.StringVar(&cfg.Target, "target", cfg.Target, "Platform of the recompiled program: macos-arm64 or android-arm64")
 	fs.StringVar(&cfg.NDK, "ndk", "", "Android NDK for -target android-arm64")
+	fs.StringVar(&cfg.Icon, "icon", "", "Launcher icon PNG of an android-arm64 APK (default: sce_sys/icon0.png)")
 	fs.BoolVar(&cfg.JSON, "json", false, "Emit progress as JSON lines on stdout")
 	fs.StringVar(&cfg.PatchFile, "patches", "", "shadPS4-format patch XML applied before analysis")
 	fs.Var((*stringList)(&cfg.Patches), "patch", "Name of a patch set to apply (repeatable)")

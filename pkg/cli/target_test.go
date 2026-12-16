@@ -20,6 +20,10 @@ func TestTargetFlag(t *testing.T) {
 	if d, err := targetDialect(cfg.Target); err != nil || d != asmdialect.ELF {
 		t.Fatalf("android-arm64 dialect %v, %v; want elf", d, err)
 	}
+	cfg, err = ParseArgs([]string{"eboot.bin", "-target", "android-arm64", "-icon", "/art.png"})
+	if err != nil || cfg.Icon != "/art.png" || cfg.ElfPath != "eboot.bin" {
+		t.Fatalf("-icon: %v, %v", cfg, err)
+	}
 	cfg, err = ParseArgs([]string{"eboot.bin", "-target", "android-arm64", "-ndk", "/ndk"})
 	if err != nil || !cfg.Compile || cfg.NDK != "/ndk" {
 		t.Fatalf("-target android-arm64 -ndk /ndk: %v, %v", cfg, err)

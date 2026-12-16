@@ -186,6 +186,13 @@ func buildAndroid(ctx context.Context, cfg *Config, t *androidTools, gameFiles [
 	if !cfg.Debug {
 		args = append(args, "--strip", t.strip)
 	}
+	icon, err := androidIcon(cfg, project)
+	if err != nil {
+		return "", err
+	}
+	if icon != "" {
+		args = append(args, "--icon", icon)
+	}
 	pack := groupCommand(ctx, t.python, args...)
 	pack.Stdout = logw
 	pack.Stderr = os.Stderr

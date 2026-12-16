@@ -267,6 +267,12 @@ changed) and packages `<out>/<name>.apk` with the guest memory image `guest_imag
 is `org.ps4recomp.<TITLE_ID>` from `sce_sys/param.sfo`, else from the file name. `-compile=false`
 writes the CMake project only. `-run`, `-standalone` and `-asan` are macOS only.
 
+- Launcher icon: an adaptive icon on a black background, made from the game's
+  `sce_sys/icon0.png`, or from the PNG `-icon <png>` names. The CLI crops the picture to its middle
+  square and scales it (box filter) into the 72 dp the launcher shows of the 108 dp layer
+  (`pkg/cli/android_icon.go`, 432 px for xxxhdpi), so the launcher's mask rounds its corners and
+  cuts none of it away. Without either the APK has the system's default icon.
+
 - Exports: the title library exports `JNI_OnLoad` only (`pkg/runtime/android/title.map`). The
   game's assembly addresses runtime data and guest functions with `adrp`/`add`, which a shared
   library allows only for symbols that bind within it.

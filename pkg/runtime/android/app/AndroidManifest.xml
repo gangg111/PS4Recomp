@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <!-- The host application of a recompiled title (scripts/build-android-apk.py fills in the package
-     name, label and version). arm64-v8a only; the title library is stored uncompressed and mapped
+     name, label, version and, with an icon, the android:icon attribute). arm64-v8a only; the title library is stored uncompressed and mapped
      from the APK (extractNativeLibs false, 16 KiB aligned). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@PACKAGE@"
@@ -15,7 +15,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
-        android:label="@LABEL@"
+        android:label="@LABEL@"@ICON@
         android:hasCode="true"
         android:extractNativeLibs="false"
         android:allowBackup="false"
