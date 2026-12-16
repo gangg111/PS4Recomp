@@ -685,7 +685,8 @@ int sceKernelMapDirectMemory(GuestContext *ctx, void **addrInOut, size_t length,
     }
 
     if (vaddr == (uint64_t)-1) {
-        fprintf(stderr, "[ps4-mem] ERROR: sceKernelMapDirectMemory failed to allocate VM extent! len=%zu align=%zu\n", aligned_len, alignment);
+        fprintf(stderr, "[ps4-mem] ERROR: sceKernelMapDirectMemory failed to allocate VM extent! addr=0x%llx len=%zu align=%zu prot=0x%x flags=0x%x phys=0x%llx\n",
+                (unsigned long long)(uintptr_t)*addrInOut, aligned_len, alignment, prot, flags, (unsigned long long)physAddr);
         pthread_mutex_unlock(&g_direct_mutex);
         return 0x8002000c; // ORBIS_KERNEL_ERROR_ENOMEM
     }
@@ -1309,6 +1310,9 @@ void shim_sceKernelMapDirectMemory(GuestContext *ctx) {
     if (rc == 0 && addrInOutGuest != 0) {
         *(uint64_t *)(ctx->mem_base + addrInOutGuest) = (uint64_t)mappedAddr;
     }
+    if (rc != 0)
+        fprintf(stderr, "[ps4-mem] sceKernelMapDirectMemory = 0x%x, called from guest 0x%llx\n", rc,
+                (unsigned long long)*(uint64_t *)(ctx->mem_base + ctx->rsp));
     ctx->rax = (uint64_t)(int64_t)rc;
     SHIM_RETURN();
 }
