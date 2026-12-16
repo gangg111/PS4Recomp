@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <source_location>
 #include <fmt/format.h>
 
 #include "common/assert.h"
@@ -50,23 +51,27 @@ void SetObjectName(vk::Device device, const HandleType& handle, const char* form
     SetObjectName(device, handle, debug_name);
 }
 
+// Check names its caller: a failure thrown on the command processor's coroutines loses the
+// caller's frames, so the message is the only place it can be read from.
 template <StringLiteral msg = "">
-static void Check(vk::Result r) {
+static void Check(vk::Result r, std::source_location loc = std::source_location::current()) {
     if constexpr (msg.len <= 1) {
-        ASSERT_MSG(r == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r));
-    } else {
-        ASSERT_MSG(r == vk::Result::eSuccess, "Failed to {}: vk::Result={}", msg.value,
+        ASSERT_MSG(r == vk::Result::eSuccess, "{}:{}: vk::Result={}", loc.file_name(), loc.line(),
                    vk::to_string(r));
+    } else {
+        ASSERT_MSG(r == vk::Result::eSuccess, "{}:{}: Failed to {}: vk::Result={}", loc.file_name(),
+                   loc.line(), msg.value, vk::to_string(r));
     }
 }
 
 template <StringLiteral msg = "", typename T>
-static T Check(vk::ResultValue<T> r) {
+static T Check(vk::ResultValue<T> r, std::source_location loc = std::source_location::current()) {
     if constexpr (msg.len <= 1) {
-        ASSERT_MSG(r.result == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r.result));
+        ASSERT_MSG(r.result == vk::Result::eSuccess, "{}:{}: vk::Result={}", loc.file_name(),
+                   loc.line(), vk::to_string(r.result));
     } else {
-        ASSERT_MSG(r.result == vk::Result::eSuccess, "Failed to {}: vk::Result={}", msg.value,
-                   vk::to_string(r.result));
+        ASSERT_MSG(r.result == vk::Result::eSuccess, "{}:{}: Failed to {}: vk::Result={}",
+                   loc.file_name(), loc.line(), msg.value, vk::to_string(r.result));
     }
     return std::move(r.value);
 }

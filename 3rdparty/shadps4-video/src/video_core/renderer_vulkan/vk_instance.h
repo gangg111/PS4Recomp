@@ -236,6 +236,11 @@ public:
         return vk12_features.shaderSharedInt64Atomics;
     }
 
+    /// Returns the size of the largest buffer the device can create, 0 when it does not say
+    vk::DeviceSize MaxBufferSize() const {
+        return vk13_props.maxBufferSize;
+    }
+
     /// Returns true if the subgroup size can be set to match guest subgroup size
     bool IsSubgroupSize64Supported() const {
         return vk13_features.subgroupSizeControl && vk13_props.maxSubgroupSize >= 64;

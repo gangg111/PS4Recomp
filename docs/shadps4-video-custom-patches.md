@@ -247,3 +247,28 @@ carries a `ps4recomp:` comment that names the entry here.
 - **Why**: `video_core/renderdoc.cpp` defines the capture and screenshot request functions the
   command processor and the presenter call; it needs the header to compile, and it has an
   Android branch (`libVkLayer_GLES_RenderDoc.so`). It was left out of the build before.
+
+#### Arena page size from the device's buffer limit
+
+- **Change**: `video_core/buffer_cache/buffer_cache.{h,cpp}`, `video_core/renderer_vulkan/vk_instance.h`
+  (new `MaxBufferSize`, from `VkPhysicalDeviceVulkan13Properties`). shadPS4 backs guest memory
+  with sparse arena buffers of a fixed 4 GiB page (`ARENA_PAGE_BITS = 32`), and a request that
+  spans two pages migrates them into one 8 GiB arena. The page size is now chosen at startup:
+  the largest power of two up to 4 GiB of which two pages fit in `maxBufferSize`. A device that
+  does not report the limit, or reports 8 GiB or more, keeps 4 GiB pages. `address_space` is sized
+  for the smallest page (256 MiB), and a migration past the limit stops with a message naming
+  both sizes instead of a bare `ErrorOutOfHostMemory`.
+- **Why**: the Adreno driver on the Fold7 reports `maxBufferSize` 0xfffeefff, one 64 KiB block
+  short of 4 GiB, and refuses buffers of 4 GiB and more with `ErrorOutOfHostMemory` (measured on
+  the device: sparse buffers up to 2 GiB are created, 4 and 8 GiB fail), so the first arena failed
+  and Gran Turismo 7 stopped at its first draw. Its pages are now 1 GiB.
+- **Test**: Gran Turismo 7 on the Fold7 creates its arenas and submits flips; before the change
+  `buffer.cpp:117` failed on the first arena (base 0, 4 GiB).
+
+#### `Check` names its caller
+
+- **Change**: `video_core/renderer_vulkan/vk_platform.h`. Both `Check` overloads take a
+  `std::source_location` default argument and put the caller's file and line in the message.
+- **Why**: a failure thrown on the command processor's coroutines reaches the terminate handler
+  without the caller's frames, so the tombstone showed `vk_platform.h:66` for every `Check`. With
+  the caller in the message the failing arena allocation above was found from one log line.
