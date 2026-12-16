@@ -16,7 +16,9 @@
 // SIGABRT handler call it first. PS4_SYNC_LOG=1 keeps direct writes.
 //
 // On Android an app's stdout and stderr are /dev/null: the drain thread writes the output to
-// logcat instead (tag "ps4recomp", one entry per line), and PS4_SYNC_LOG is not honoured.
+// logcat instead (tag "ps4recomp", one entry per line), and PS4_SYNC_LOG is not honoured. What
+// is written after a drain, such as the crash handler's report, would go to /dev/null, so the
+// Android host names a file for it with ps4_log_set_exit_file.
 #include "ps4_log.h"
 
 #include <errno.h>
@@ -207,6 +209,17 @@ static int redirect(const int *fds, int nfds) {
   for (int j = 0; j < nfds; j++) dup2(p[1], fds[j]);
   close(p[1]);
   return 1;
+}
+
+int ps4_log_set_exit_file(const char *path) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return -1;
+  // The originals are what drains restore (both ps4_log_drain_sync and a drain thread at EOF):
+  // making them the file sends everything written afterwards there.
+  for (int i = 0; i < g_nstreams; i++)
+    for (int j = 0; j < g_stream[i].nfds; j++) dup2(fd, g_stream[i].orig[j]);
+  close(fd);
+  return 0;
 }
 
 __attribute__((constructor)) static void ps4_log_init(void) {

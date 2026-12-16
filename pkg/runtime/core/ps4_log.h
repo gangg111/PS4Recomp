@@ -6,4 +6,9 @@
 // from several threads.
 void ps4_log_drain_sync(double timeout_s);
 
+// Sends what is written after a drain (a crash report, the last lines before exit) to the file
+// at path, truncated, instead of the original targets. For Android, where those are /dev/null.
+// Returns 0 on success, -1 with errno set.
+int ps4_log_set_exit_file(const char *path);
+
 #endif

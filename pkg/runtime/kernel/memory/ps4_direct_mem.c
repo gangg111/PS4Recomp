@@ -693,6 +693,14 @@ int sceKernelMapDirectMemory(GuestContext *ctx, void **addrInOut, size_t length,
 
     found->mapped_guest_vaddr = vaddr;
     *addrInOut = (void *)vaddr;
+    // PS4_TRACE_DMEM=1 logs every direct mapping (sceKernelBatchMap's too) and the guest code
+    // that asked for it.
+    static int trace = -1;
+    if (trace < 0) trace = getenv("PS4_TRACE_DMEM") && getenv("PS4_TRACE_DMEM")[0] == '1';
+    if (trace)
+        fprintf(stderr, "[ps4-mem] direct mapping 0x%llx len 0x%zx phys 0x%llx prot 0x%x flags 0x%x, called from guest 0x%llx\n",
+                (unsigned long long)vaddr, length, (unsigned long long)physAddr, prot, flags,
+                (unsigned long long)*(uint64_t *)(ctx->mem_base + ctx->rsp));
     if (dm_alias(ctx, vaddr, (uint64_t)physAddr, (length + 0x3fffULL) & ~0x3fffULL, DM_DIRECT) != 0 && dm_phys_ready()) {
         fprintf(stderr, "[ps4-mem] WARNING: direct mapping 0x%llx (phys 0x%llx) is not physically aliased\n",
                 (unsigned long long)vaddr, (unsigned long long)physAddr);
