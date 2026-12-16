@@ -21,6 +21,8 @@
         android:allowBackup="false"
         android:appCategory="game"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <!-- simpleperf and other profilers may sample the process from the adb shell (not debuggable). -->
+        <profileable android:shell="true" />
         <activity
             android:name="org.ps4recomp.host.GameActivity"
             android:exported="true"

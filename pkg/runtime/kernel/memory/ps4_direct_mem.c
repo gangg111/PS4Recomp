@@ -53,6 +53,64 @@ typedef struct DirectMapping {
 } DirectMapping;
 
 static DirectMapping *g_dmaps = NULL; // protected by g_direct_mutex
+// g_dmaps sorted by vaddr (the mappings do not overlap), for the lookups of every GPU read of
+// guest memory (ps4_guest_backing). Rebuilt on the first lookup after g_dmaps changes
+// (dmap_changed). Under g_direct_mutex.
+static DirectMapping **g_dmap_index = NULL;
+static size_t g_dmap_index_len, g_dmap_index_cap;
+static bool g_dmap_index_valid;
+
+static void dmap_changed(void) { g_dmap_index_valid = false; }
+
+static int dmap_cmp(const void *a, const void *b) {
+    const uint64_t x = (*(DirectMapping *const *)a)->vaddr, y = (*(DirectMapping *const *)b)->vaddr;
+    return x < y ? -1 : x > y;
+}
+
+// The mapping that contains guest address `addr`, or NULL. Caller holds g_direct_mutex.
+static DirectMapping *dmap_find(uint64_t addr) {
+    if (!g_dmap_index_valid) {
+        size_t n = 0;
+        for (DirectMapping *m = g_dmaps; m; m = m->next) n++;
+        if (n > g_dmap_index_cap) {
+            size_t cap = g_dmap_index_cap ? g_dmap_index_cap : 256;
+            while (cap < n) cap *= 2;
+            DirectMapping **grown = (DirectMapping **)realloc(g_dmap_index, cap * sizeof *grown);
+            if (!grown) {
+                // Out of memory for the index: search the list.
+                for (DirectMapping *m = g_dmaps; m; m = m->next)
+                    if (addr >= m->vaddr && addr < m->vaddr + m->size) return m;
+                return NULL;
+            }
+            g_dmap_index = grown;
+            g_dmap_index_cap = cap;
+        }
+        n = 0;
+        for (DirectMapping *m = g_dmaps; m; m = m->next) g_dmap_index[n++] = m;
+        qsort(g_dmap_index, n, sizeof *g_dmap_index, dmap_cmp);
+        static bool overlap_reported;
+        for (size_t i = 1; i < n && !overlap_reported; i++) {
+            const DirectMapping *prev = g_dmap_index[i - 1];
+            if (prev->vaddr + prev->size > g_dmap_index[i]->vaddr) {
+                fprintf(stderr, "[ps4-mem] ERROR: direct mappings overlap at 0x%llx\n",
+                        (unsigned long long)g_dmap_index[i]->vaddr);
+                overlap_reported = true;
+            }
+        }
+        g_dmap_index_len = n;
+        g_dmap_index_valid = true;
+    }
+    // The last mapping that starts at or below addr.
+    size_t lo = 0, hi = g_dmap_index_len;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (g_dmap_index[mid]->vaddr <= addr) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) return NULL;
+    DirectMapping *m = g_dmap_index[lo - 1];
+    return addr < m->vaddr + m->size ? m : NULL;
+}
 // Free and used physical ranges of flexible memory, and the pool's: the ranges
 // sceKernelMemoryPoolExpand added, free or committed. Same block lists as g_direct_blocks, under
 // g_direct_mutex.
@@ -310,6 +368,7 @@ static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len
         m->kind = kind;
         m->next = g_dmaps;
         g_dmaps = m;
+        dmap_changed();
     }
     if (ps4_gnm_guest_remapped) ps4_gnm_guest_remapped(vaddr, len);
     return 0;
@@ -333,6 +392,7 @@ static int dm_alias(GuestContext *ctx, uint64_t vaddr, uint64_t phys, size_t len
         m->kind = kind;
         m->next = g_dmaps;
         g_dmaps = m;
+        dmap_changed();
     }
     if (ps4_gnm_guest_remapped) ps4_gnm_guest_remapped(vaddr, len);
     return 0;
@@ -346,6 +406,7 @@ void ps4_direct_mem_on_unmap(GuestContext *ctx, uint64_t addr, size_t size) {
     GuestContext *proc = ctx->process_ctx ? ctx->process_ctx : ctx;
     uint64_t end = addr + size;
     pthread_mutex_lock(&g_direct_mutex);
+    dmap_changed();
     DirectMapping **pp = &g_dmaps;
     while (*pp) {
         DirectMapping *m = *pp;
@@ -402,14 +463,12 @@ void ps4_direct_mem_on_unmap(GuestContext *ctx, uint64_t addr, size_t size) {
 static bool dm_lookup(uint64_t addr, uint64_t *start, uint64_t *end, uint64_t *phys) {
     bool ok = false;
     pthread_mutex_lock(&g_direct_mutex);
-    for (DirectMapping *m = g_dmaps; m; m = m->next) {
-        if (m->kind == DM_DIRECT && addr >= m->vaddr && addr < m->vaddr + m->size) {
-            *start = m->vaddr;
-            *end = m->vaddr + m->size;
-            *phys = m->phys;
-            ok = true;
-            break;
-        }
+    const DirectMapping *m = dmap_find(addr);
+    if (m && m->kind == DM_DIRECT) {
+        *start = m->vaddr;
+        *end = m->vaddr + m->size;
+        *phys = m->phys;
+        ok = true;
     }
     pthread_mutex_unlock(&g_direct_mutex);
     return ok;
@@ -418,13 +477,11 @@ uint64_t ps4_guest_backing(uint64_t guest, uint64_t len, uint8_t **host) {
     uint64_t n = 0;
     pthread_mutex_lock(&g_direct_mutex);
     if (g_phys_view) {
-        for (DirectMapping *m = g_dmaps; m; m = m->next) {
-            if (guest >= m->vaddr && guest < m->vaddr + m->size) {
-                *host = g_phys_view + m->phys + (guest - m->vaddr);
-                n = m->vaddr + m->size - guest;
-                if (n > len) n = len;
-                break;
-            }
+        const DirectMapping *m = dmap_find(guest);
+        if (m) {
+            *host = g_phys_view + m->phys + (guest - m->vaddr);
+            n = m->vaddr + m->size - guest;
+            if (n > len) n = len;
         }
     }
     pthread_mutex_unlock(&g_direct_mutex);
