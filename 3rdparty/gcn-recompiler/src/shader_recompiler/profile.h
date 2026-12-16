@@ -54,6 +54,13 @@ struct Profile {
     bool needs_lds_barriers{};
     bool needs_buffer_offsets{};
     bool needs_buffer_bounds_checks{}; // PS4Recomp: no robust buffer access (Metal)
+    // PS4Recomp: the Qualcomm proprietary driver fails to link (VK_ERROR_UNKNOWN, "Failed to link
+    // shaders") some shaders that store to a storage buffer under a condition computed from loads of
+    // another one; read-only storage buffers of shaders that write storage buffers are Coherent
+    bool needs_coherent_read_buffers{};
+    // PS4Recomp: the same driver fails to link some shaders that split a 64-bit value with
+    // OpBitcast to a 2 x 32-bit vector; the halves are taken with OpUConvert and a shift instead
+    bool needs_u64_split_via_convert{};
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     // PS4Recomp: the host sampler does not apply a LOD bias (MTLSamplerDescriptor.lodBias is

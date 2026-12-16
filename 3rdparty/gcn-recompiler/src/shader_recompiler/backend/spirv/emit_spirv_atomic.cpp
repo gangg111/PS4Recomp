@@ -16,6 +16,37 @@ std::pair<Id, Id> AtomicArgs(EmitContext& ctx) {
     return {scope, semantics};
 }
 
+// PS4Recomp (shadPS4 f048bb748f): a float atomic min/max on a device without float atomics. The
+// order of IEEE floats is the signed integer order for non-negative values and the reversed
+// unsigned order for negative ones, so a negative value takes the unsigned atomic of the other
+// direction and a non-negative one the signed atomic of the same direction. Only the atomic for
+// the value's sign may run: running both (the select this replaces) changed memory twice, and
+// Adreno's compiler rejects some shaders of that shape. `atomic(func, value)` emits one integer
+// atomic and may branch itself, so each phi parent is the label its branch ends in.
+template <typename F>
+Id FMinMaxFallback(EmitContext& ctx, Id value, bool is_min, F&& atomic) {
+    const Id u32_value = ctx.OpBitcast(ctx.U32[1], value);
+    const Id sign_bit_set = ctx.OpINotEqual(
+        ctx.U1[1], ctx.OpBitFieldUExtract(ctx.U32[1], u32_value, ctx.ConstU32(31u), ctx.ConstU32(1u)),
+        ctx.u32_zero_value);
+    const Id negative_label = ctx.OpLabel();
+    const Id positive_label = ctx.OpLabel();
+    const Id merge_label = ctx.OpLabel();
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(sign_bit_set, negative_label, positive_label);
+    ctx.AddLabel(negative_label);
+    const Id negative = atomic(is_min ? &Sirit::Module::OpAtomicUMax : &Sirit::Module::OpAtomicUMin, u32_value);
+    const Id negative_last = ctx.last_label;
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(positive_label);
+    const Id positive = atomic(is_min ? &Sirit::Module::OpAtomicSMin : &Sirit::Module::OpAtomicSMax, u32_value);
+    const Id positive_last = ctx.last_label;
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+    const Id result = ctx.OpPhi(ctx.U32[1], negative, negative_last, positive, positive_last);
+    return ctx.OpBitcast(ctx.F32[1], result);
+}
+
 Id SharedAtomicU32(EmitContext& ctx, Id offset, Id value,
                    Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
     const Id shift_id{ctx.ConstU32(2U)};
@@ -327,21 +358,9 @@ Id EmitBufferAtomicFMin32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id addre
         return BufferAtomicU32<true>(ctx, inst, handle, address, value,
                                      &Sirit::Module::OpAtomicFMin);
     }
-
-    const auto u32_value = ctx.OpBitcast(ctx.U32[1], value);
-    // OpSelect requires a bool condition; produce one by comparing the sign bit to 0.
-    const auto sign_bit_set = ctx.OpINotEqual(
-        ctx.U1[1],
-        ctx.OpBitFieldUExtract(ctx.U32[1], u32_value, ctx.ConstU32(31u), ctx.ConstU32(1u)),
-        ctx.u32_zero_value);
-
-    // FIXME this needs control flow because it currently executes both atomics
-    const auto result = ctx.OpSelect(
-        ctx.F32[1], sign_bit_set,
-        EmitBitCastF32U32(ctx, EmitBufferAtomicUMax32(ctx, inst, handle, address, u32_value)),
-        EmitBitCastF32U32(ctx, EmitBufferAtomicSMin32(ctx, inst, handle, address, u32_value)));
-
-    return result;
+    return FMinMaxFallback(ctx, value, true, [&](auto atomic_func, Id u32_value) {
+        return BufferAtomicU32(ctx, inst, handle, address, u32_value, atomic_func);
+    });
 }
 
 Id EmitBufferAtomicSMax32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id value) {
@@ -365,21 +384,9 @@ Id EmitBufferAtomicFMax32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id addre
         return BufferAtomicU32<true>(ctx, inst, handle, address, value,
                                      &Sirit::Module::OpAtomicFMax);
     }
-
-    const auto u32_value = ctx.OpBitcast(ctx.U32[1], value);
-    // OpSelect requires a bool condition; produce one by comparing the sign bit to 0.
-    const auto sign_bit_set = ctx.OpINotEqual(
-        ctx.U1[1],
-        ctx.OpBitFieldUExtract(ctx.U32[1], u32_value, ctx.ConstU32(31u), ctx.ConstU32(1u)),
-        ctx.u32_zero_value);
-
-    // FIXME this needs control flow because it currently executes both atomics
-    const auto result = ctx.OpSelect(
-        ctx.F32[1], sign_bit_set,
-        EmitBitCastF32U32(ctx, EmitBufferAtomicUMin32(ctx, inst, handle, address, u32_value)),
-        EmitBitCastF32U32(ctx, EmitBufferAtomicSMax32(ctx, inst, handle, address, u32_value)));
-
-    return result;
+    return FMinMaxFallback(ctx, value, false, [&](auto atomic_func, Id u32_value) {
+        return BufferAtomicU32(ctx, inst, handle, address, u32_value, atomic_func);
+    });
 }
 
 Id EmitBufferAtomicInc32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address) {
@@ -445,40 +452,18 @@ Id EmitImageAtomicFMax32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords
     if (ctx.profile.supports_image_fp32_atomic_min_max) {
         return ImageAtomicF32(ctx, inst, handle, coords, value, &Sirit::Module::OpAtomicFMax);
     }
-
-    const auto u32_value = ctx.OpBitcast(ctx.U32[1], value);
-    // OpSelect requires a bool condition; produce one by comparing the sign bit to 0.
-    const auto sign_bit_set = ctx.OpINotEqual(
-        ctx.U1[1],
-        ctx.OpBitFieldUExtract(ctx.U32[1], u32_value, ctx.ConstU32(31u), ctx.ConstU32(1u)),
-        ctx.u32_zero_value);
-
-    const auto result = ctx.OpSelect(
-        ctx.F32[1], sign_bit_set,
-        EmitBitCastF32U32(ctx, EmitImageAtomicUMin32(ctx, inst, handle, coords, u32_value)),
-        EmitBitCastF32U32(ctx, EmitImageAtomicSMax32(ctx, inst, handle, coords, u32_value)));
-
-    return result;
+    return FMinMaxFallback(ctx, value, false, [&](auto atomic_func, Id u32_value) {
+        return ImageAtomicU32(ctx, inst, handle, coords, u32_value, atomic_func);
+    });
 }
 
 Id EmitImageAtomicFMin32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value) {
     if (ctx.profile.supports_image_fp32_atomic_min_max) {
         return ImageAtomicF32(ctx, inst, handle, coords, value, &Sirit::Module::OpAtomicFMin);
     }
-
-    const auto u32_value = ctx.OpBitcast(ctx.U32[1], value);
-    // OpSelect requires a bool condition; produce one by comparing the sign bit to 0.
-    const auto sign_bit_set = ctx.OpINotEqual(
-        ctx.U1[1],
-        ctx.OpBitFieldUExtract(ctx.U32[1], u32_value, ctx.ConstU32(31u), ctx.ConstU32(1u)),
-        ctx.u32_zero_value);
-
-    const auto result = ctx.OpSelect(
-        ctx.F32[1], sign_bit_set,
-        EmitBitCastF32U32(ctx, EmitImageAtomicUMax32(ctx, inst, handle, coords, u32_value)),
-        EmitBitCastF32U32(ctx, EmitImageAtomicSMin32(ctx, inst, handle, coords, u32_value)));
-
-    return result;
+    return FMinMaxFallback(ctx, value, true, [&](auto atomic_func, Id u32_value) {
+        return ImageAtomicU32(ctx, inst, handle, coords, u32_value, atomic_func);
+    });
 }
 
 Id EmitImageAtomicInc32(EmitContext&, IR::Inst*, u32, Id, Id) {

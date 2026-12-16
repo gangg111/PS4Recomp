@@ -577,3 +577,53 @@ Hogwarts Legacy binds 1x1 RGBA8 T#s to depth-compare instructions. No authoritat
 - **Test**: `pkg/runtime/vulkan/CMakeLists.txt` builds the library with NDK r29 and
   `GCN_BUILD_MSL=OFF`; `gcn_msl.cpp` with `GCN_HAVE_MSL=1` passes an NDK syntax check against
   `3rdparty/spirv-cross`. The macOS build was not compiled.
+
+### 6.40 Float atomic min and max without native support run one atomic
+
+- **Files**: `backend/spirv/emit_spirv_atomic.cpp`.
+- **Rationale**: Without `supports_buffer_fp32_atomic_min_max` (or the image variant) the float
+  min and max fallback executed both the unsigned and the signed integer atomic and selected one
+  result, so memory was changed twice. Port of shadPS4 commit f048bb748f.
+- **Change**: `FMinMaxFallback` branches on the sign bit of the value: a negative value runs
+  `OpAtomicUMax` (min) or `OpAtomicUMin` (max), a positive one `OpAtomicSMin` or `OpAtomicSMax`,
+  and an `OpPhi` returns the result of the atomic that ran. Buffer and image atomics both use it;
+  the native `OpAtomicFMinEXT`/`OpAtomicFMaxEXT` paths are unchanged.
+- **Test**: the compute shaders of Gran Turismo 7 that use it pass `spirv-val`; the Fold7 builds
+  their pipelines (see 6.41).
+
+### 6.41 Read-only storage buffers are Coherent on the Qualcomm driver (`needs_coherent_read_buffers`)
+
+- **Files**: `profile.h`, `backend/spirv/spirv_emit_context.cpp`.
+- **Rationale**: The Qualcomm proprietary driver (Fold7, Adreno 830) fails to create a valid
+  compute pipeline of Gran Turismo 7 (`cs_0x1efca59c`) with `VK_ERROR_UNKNOWN`. Reduced on the
+  device to: loads from two read-only storage buffers in one block, then an `if` on one of them,
+  inside it an `if` on a chain of float comparisons of the others, inside it a store to a third
+  buffer. The pipeline is created when the loads are moved into the branch that uses them
+  (`spirv-opt --code-sink` does that), when the comparisons are integer ones, or when the loaded
+  buffers are `Coherent`. Which compiler pass fails is not known; `NonWritable` removed alone,
+  `Restrict`, `Volatile` loads, selection control and the float control modes did not help.
+- **Change**: With `profile.needs_coherent_read_buffers`, a buffer that the shader only reads is
+  decorated `Coherent` (besides `NonWritable`) when the shader writes some storage buffer. Other
+  profiles and buffers decorate as before.
+- **Test**: `spvprobe` (a test program that creates the compute pipeline from a dumped shader on
+  the Fold7) returns 0 for the shader with the change and -13 without; all 22 compute shaders the
+  game dumped in that run are created. Not tested on other drivers (the flag is off there).
+
+### 6.42 64-bit values split with conversions on the Qualcomm driver (`needs_u64_split_via_convert`)
+
+- **Files**: `profile.h`, `backend/spirv/spirv_emit_context.h` (`EmitContext::SplitU64`),
+  `backend/spirv/emit_spirv_bitwise_conversion.cpp`, `backend/spirv/emit_spirv_integer.cpp`,
+  `backend/spirv/emit_spirv_warp.cpp`.
+- **Rationale**: The same driver fails to create two other compute pipelines of Gran Turismo 7
+  (`cs_0xc959ee53`, `cs_0x19d98e8064b8af87`) with `VK_ERROR_UNKNOWN`. Both reduce to a 64-bit
+  value (a product, a 64-bit shared memory load) split with `OpBitcast` to a 2 x 32-bit vector,
+  one half taken with `OpCompositeExtract` and reinterpreted as a float, inside nested branches.
+  Taking the half with `OpUConvert` creates the pipeline.
+- **Change**: `SplitU64` returns the halves of a 64-bit integer as a 2 x 32-bit vector: with
+  `profile.needs_u64_split_via_convert`, `OpUConvert` of the value and of the value shifted right
+  by 32 in an `OpCompositeConstruct`; otherwise the `OpBitcast` as before. `UnpackUint2x32`,
+  `UnpackDouble2x32` (through a 64-bit integer bitcast), `BitCount64`, `FindUMsb64`,
+  `FindILsb64`, `BallotFindLsb` and `InverseBallot` use it. The result is the same value.
+- **Test**: `spvprobe` on the Fold7: both shaders return 0 with the split rewritten this way and
+  -13 with the bitcast; all 22 dumped compute shaders are created, and Gran Turismo 7 goes past
+  the settings screen after the intro, where it stopped before. Not tested on other drivers.

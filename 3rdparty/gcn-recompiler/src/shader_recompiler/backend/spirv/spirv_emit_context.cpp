@@ -9,6 +9,7 @@
 #include "shader_recompiler/ir/microinstruction.h"
 #include "shader_recompiler/runtime_info.h"
 
+#include <algorithm>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <spirv/unified1/spirv.hpp11>
@@ -950,6 +951,10 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     Decorate(id, spv::Decoration::DescriptorSet, 0U);
     if (!is_written) {
         Decorate(id, spv::Decoration::NonWritable);
+        if (is_coherent) {
+            // PS4Recomp: profile.needs_coherent_read_buffers (DefineBuffers)
+            Decorate(id, spv::Decoration::Coherent);
+        }
     } else if (is_coherent) {
         // The guest V# MTYPE marks this buffer as shared between invocations;
         // Coherent forbids caching its accesses in registers across barriers.
@@ -983,12 +988,16 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
 };
 
 void EmitContext::DefineBuffers() {
+    const bool writes_buffers =
+        std::ranges::any_of(info.buffers, [](const auto& desc) { return desc.is_written; });
     for (const auto& desc : info.buffers) {
         const auto buf_sharp = desc.GetSharp(info);
         // MTYPE class 3 marks guest buffers shared between invocations; shared
-        // memory lowered to a storage buffer needs the same guarantee.
+        // memory lowered to a storage buffer needs the same guarantee. A buffer
+        // that is only read is Coherent only for profile.needs_coherent_read_buffers.
         const bool is_coherent =
-            desc.buffer_type == BufferType::SharedMemory || buf_sharp.mtype == 3;
+            desc.is_written ? desc.buffer_type == BufferType::SharedMemory || buf_sharp.mtype == 3
+                            : profile.needs_coherent_read_buffers && writes_buffers;
 
         // Set indexes for special buffers.
         if (desc.buffer_type == BufferType::Flatbuf) {

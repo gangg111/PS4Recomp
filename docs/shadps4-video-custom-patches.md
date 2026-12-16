@@ -286,3 +286,27 @@ carries a `ps4recomp:` comment that names the entry here.
   0x1006bcb0f0 is not readable".
 - **Test**: Gran Turismo 7 on the Fold7 compiles its first graphics pipelines and keeps
   submitting flips; before the change the first draw with a fetch shader failed.
+
+#### PM4 packets advance by the length read before they run
+
+- **Change**: `video_core/amdgpu/liverpool.cpp`. `ProcessGraphics` and `ProcessCeUpdate` move to
+  the next type 3 packet by the length read from its header before the packet was processed
+  (`count`, `packet_dwords`), not by reading the header again afterwards.
+- **Why**: the command processor reads each packet once. A game may reuse the memory of a packet
+  while it runs: an `IndirectBuffer` packet suspends the parser while the nested buffer is
+  processed, and Gran Turismo 7 had cleared the four dwords of such a packet (`c0023f00 ...`)
+  by the time the parser read its header again. The parser then advanced by the length of a
+  zero header and stopped with "Unimplemented PM4 type 0" two dwords into the packet.
+- **Test**: the failing packet was found with a snapshot of the buffer at entry (header
+  `c0023f00`, four dwords, all zero after the nested buffer ran, the error at offset 2). After
+  the change the parser no longer depends on the packet's memory once it is fetched; the race is
+  sporadic, so the absence of the error in later runs is not a proof by itself.
+
+#### Qualcomm driver profile flags
+
+- **Change**: `video_core/renderer_vulkan/vk_pipeline_cache.cpp` sets the shader recompiler's
+  `needs_coherent_read_buffers` and `needs_u64_split_via_convert` (gcn-recompiler patches 6.41
+  and 6.42) when the driver is `eQualcommProprietary`.
+- **Why**: the Adreno driver fails to create some valid compute pipelines with
+  `VK_ERROR_UNKNOWN` ("Failed to link shaders"); see those patches for the reduced shaders.
+- **Test**: see 6.41 and 6.42.

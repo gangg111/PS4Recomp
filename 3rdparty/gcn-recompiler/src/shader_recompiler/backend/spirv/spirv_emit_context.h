@@ -95,6 +95,17 @@ public:
         return id;
     }
 
+    // PS4Recomp: the halves of a 64-bit integer as a 2 x 32-bit vector (OpBitcast, or
+    // OpUConvert and a shift for profile.needs_u64_split_via_convert)
+    [[nodiscard]] Id SplitU64(Id value) {
+        if (!profile.needs_u64_split_via_convert) {
+            return OpBitcast(U32[2], value);
+        }
+        const Id lo{OpUConvert(U32[1], value)};
+        const Id hi{OpUConvert(U32[1], OpShiftRightLogical(U64, value, ConstU32(32U)))};
+        return OpCompositeConstruct(U32[2], lo, hi);
+    }
+
     [[nodiscard]] Id ConstU32(u32 value) {
         return Constant(U32[1], value);
     }

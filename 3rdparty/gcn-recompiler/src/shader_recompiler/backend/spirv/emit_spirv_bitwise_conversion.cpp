@@ -81,7 +81,7 @@ Id EmitPackUint2x32(EmitContext& ctx, Id value) {
 }
 
 Id EmitUnpackUint2x32(EmitContext& ctx, Id value) {
-    return ctx.OpBitcast(ctx.U32[2], value);
+    return ctx.SplitU64(value);
 }
 
 Id EmitPackDouble2x32(EmitContext& ctx, Id value) {
@@ -89,7 +89,7 @@ Id EmitPackDouble2x32(EmitContext& ctx, Id value) {
 }
 
 Id EmitUnpackDouble2x32(EmitContext& ctx, Id value) {
-    return ctx.OpBitcast(ctx.U32[2], value);
+    return ctx.SplitU64(ctx.OpBitcast(ctx.U64, value));
 }
 
 Id EmitPackUnorm2x16(EmitContext& ctx, Id value) {
