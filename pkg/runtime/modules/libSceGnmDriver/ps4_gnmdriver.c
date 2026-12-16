@@ -331,8 +331,10 @@ uint32_t sceGnmDispatchInitDefaultHardwareState(uint32_t *cmdbuf, uint32_t size)
     *cur++ = 0x215u;
     *cur++ = 0x170u;
 
-    // AcquireMem
-    *cur++ = PM4_TYPE3_HEADER(PM4_IT_ACQUIRE_MEM, 6, 0, 0);
+    // AcquireMem: six body dwords, so the count field is 5 (shadPS4 WriteHeader(6) writes
+    // size - 1). A count of 6 made the CP read the trailing NOP as the packet's last dword and
+    // then parse the NOP's zero padding as type-0 packets.
+    *cur++ = PM4_TYPE3_HEADER(PM4_IT_ACQUIRE_MEM, 5, 0, 0);
     *cur++ = 0x28000000u;
     *cur++ = 0u;
     *cur++ = 0u;
@@ -747,8 +749,25 @@ void ps4_gnm_dingdong(GuestContext *ctx, uint32_t gnm_vqid, uint32_t next_offs_d
     if (next_offs_dw != offs) {
         if (!s_logged_first_dingdong) {
             s_logged_first_dingdong = true;
-            fprintf(stderr, "[ps4-gnm] first DingDong: vqid=%u pipe=%u queue=%u offs %u -> %u (ring %u dw)\n",
-                    gnm_vqid, q->pipe_id, q->queue_id, offs, next_offs_dw, q->ring_size_dw);
+            fprintf(stderr, "[ps4-gnm] first DingDong: vqid=%u pipe=%u queue=%u offs %u -> %u (ring %u dw at 0x%llx)",
+                    gnm_vqid, q->pipe_id, q->queue_id, offs, next_offs_dw, q->ring_size_dw,
+                    (unsigned long long)q->ring_base_addr);
+            // The first packets, to tell a ring the game never filled from one the CP misreads.
+            const uint64_t first = q->ring_base_addr + (uint64_t)offs * 4u;
+            if (first + 32 <= ctx->mem_size) {
+                const uint32_t *w = (const uint32_t *)(ctx->mem_base + first);
+                for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", w[i]);
+                // An INDIRECT_BUFFER (type 3, opcode 0x3f): the start of the buffer it names too.
+                if ((w[0] >> 30) == 3 && ((w[0] >> 8) & 0xff) == 0x3f) {
+                    const uint64_t ib = ((uint64_t)(w[2] & 0xffff) << 32) | (w[1] & ~3u);
+                    fprintf(stderr, " | IB 0x%llx:", (unsigned long long)ib);
+                    if (ib + 32 <= ctx->mem_size) {
+                        const uint32_t *iw = (const uint32_t *)(ctx->mem_base + ib);
+                        for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", iw[i]);
+                    }
+                }
+            }
+            fputc('\n', stderr);
         }
         if (next_offs_dw < offs && next_offs_dw != 0) {
             // Submission wrapped around the end of the ring: process the tail first.
