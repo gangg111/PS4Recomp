@@ -151,9 +151,10 @@ int32_t sceSystemServicePowerTick(void) {
     return 0;
 }
 
-int32_t sceSystemServiceGetHdrToneMapLuminance(void *luminance) {
+// Writes exactly the 12-byte structure: clearing 32 bytes overwrote Gran Turismo 7's stack guard.
+int32_t sceSystemServiceGetHdrToneMapLuminance(OrbisSystemServiceHdrToneMapLuminance *luminance) {
     if (luminance) {
-        memset(luminance, 0, 32);
+        memset(luminance, 0, sizeof(*luminance));
     }
     return 0;
 }
@@ -359,7 +360,8 @@ void shim_sceSystemServicePowerTick(GuestContext *ctx) {
 
 void shim_sceSystemServiceGetHdrToneMapLuminance(GuestContext *ctx) {
     uint64_t lumGuest = ctx->rdi;
-    void *luminance = lumGuest ? (void *)(ctx->mem_base + lumGuest) : NULL;
+    OrbisSystemServiceHdrToneMapLuminance *luminance =
+        lumGuest ? (OrbisSystemServiceHdrToneMapLuminance *)(ctx->mem_base + lumGuest) : NULL;
     ctx->rax = (uint64_t)(int64_t)sceSystemServiceGetHdrToneMapLuminance(luminance);
     SHIM_RETURN();
 }

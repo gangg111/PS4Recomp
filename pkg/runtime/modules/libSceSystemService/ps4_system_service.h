@@ -61,6 +61,15 @@ typedef struct OrbisSystemServiceEvent {
     uint8_t data[8192];
 } OrbisSystemServiceEvent;
 
+// SceSystemServiceHdrToneMapLuminance: three floats, 12 bytes (fpPS4 ps4_libscesystemservice.pas;
+// Gran Turismo 7 keeps it in 12 bytes of its frame, right below the stack guard).
+typedef struct OrbisSystemServiceHdrToneMapLuminance {
+    float max_full_frame_tone_map_luminance;
+    float max_tone_map_luminance;
+    float min_tone_map_luminance;
+} OrbisSystemServiceHdrToneMapLuminance;
+_Static_assert(sizeof(OrbisSystemServiceHdrToneMapLuminance) == 12, "HDR tone map luminance is 12 bytes");
+
 // Queues an event for sceSystemServiceReceiveEvent (shadPS4 PushSystemServiceEvent).
 void ps4_system_service_push_event(const OrbisSystemServiceEvent *event);
 
@@ -71,7 +80,7 @@ int32_t sceSystemServiceGetStatus(OrbisSystemServiceStatus *status);
 int32_t sceSystemServiceGetDisplaySafeAreaInfo(OrbisSystemServiceDisplaySafeAreaInfo *info);
 int32_t sceSystemServiceReceiveEvent(OrbisSystemServiceEvent *event);
 int32_t sceSystemServicePowerTick(void);
-int32_t sceSystemServiceGetHdrToneMapLuminance(void *luminance);
+int32_t sceSystemServiceGetHdrToneMapLuminance(OrbisSystemServiceHdrToneMapLuminance *luminance);
 int32_t sceSystemServiceDisableMusicPlayer(void);
 int32_t sceSystemServiceReenableMusicPlayer(void);
 int32_t sceSystemServiceDisableSuspendConfirmationDialog(void);
