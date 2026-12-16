@@ -38,6 +38,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -62,7 +64,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSettingsChosen(int lang, boolean pro, boolean vibration, boolean remember);
     private static native void nativeNoticeClosed();
     private static native boolean nativeKey(int keyCode, boolean down, int metaState);
-    private static native boolean nativePanelButton(int kind, int serial, int action);
+    private static native boolean nativePanelButton(int kind, int serial, int action, int selected);
     private static native void nativePanelEdit(int kind, int serial, String text, int caret);
     private static native void nativePanelCaret(int kind, int serial, int caret);
 
@@ -336,6 +338,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         CaretEditText edit;
         boolean programmatic; // a change made by the game, not by the player
         boolean closed;
+        int selected = -1; // the chosen item of the panel's list
 
         Panel(int kind, int serial) {
             this.kind = kind;
@@ -344,7 +347,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
         void press(int action) {
             if (closed) return;
-            if (nativePanelButton(kind, serial, action) && panels[kind] == this) close();
+            if (nativePanelButton(kind, serial, action, selected) && panels[kind] == this) close();
         }
 
         void close() {
@@ -357,7 +360,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     /** Shows a panel; called from a native thread. */
     void showPanel(int kind, int serial, String title, String text, String[] buttons, boolean[] enabled, int[] actions,
                    int focus, int back, int progress, byte[] image, int edit, String editText, String hint,
-                   int maxLength, int caret) {
+                   int maxLength, int caret, String[] items, int selected) {
         runOnUiThread(() -> {
             Panel old = panels[kind];
             if (old != null) old.close(); // a panel the game left open
@@ -382,6 +385,21 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             p.text.setText(text);
             p.text.setTextIsSelectable(true);
             body.addView(p.text);
+            if (items != null && items.length > 0) {
+                RadioGroup group = new RadioGroup(this);
+                for (int i = 0; i < items.length; i++) {
+                    RadioButton item = new RadioButton(this);
+                    item.setId(View.generateViewId());
+                    item.setText(items[i]);
+                    group.addView(item);
+                    if (i == selected) {
+                        group.check(item.getId());
+                        p.selected = i;
+                    }
+                }
+                group.setOnCheckedChangeListener((g, id) -> p.selected = g.indexOfChild(g.findViewById(id)));
+                body.addView(group);
+            }
             if (progress >= 0) {
                 p.progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                 p.progress.setMax(100);

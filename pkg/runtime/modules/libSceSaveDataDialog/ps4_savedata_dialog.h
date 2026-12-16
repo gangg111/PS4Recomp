@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "recomp_runtime.h"
+#include "ps4_savedata.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -89,6 +90,71 @@ int32_t sceSaveDataDialogProgressBarInc(uint32_t target, uint32_t delta);
 int32_t sceSaveDataDialogProgressBarSetValue(uint32_t target, uint32_t rate);
 // Current progress bar value (percent) of the open dialog, for tests.
 uint32_t ps4_savedata_dialog_progress(void);
+
+// ---- The window ----
+//
+// ps4_savedata_dialog.c is the library: the guest structures, the common dialog rules, the
+// results, the automatic answers and every text the window shows. The window itself is host
+// UI: ps4_savedata_dialog_ui.m (AppKit) on macOS, ps4_android_ui.c (an activity panel) on
+// Android.
+
+#define SDD_DIRNAME_SIZE 32
+
+// One item of a save list.
+typedef struct SddEntry {
+    char dir[SDD_DIRNAME_SIZE]; // "" = the "new saved data" item
+    bool is_new;
+    Ps4SaveDataParam param;
+    uint64_t bytes;
+} SddEntry;
+
+// Host copy of everything one open dialog needs (guest memory is not touched from the UI).
+typedef struct SddSpec {
+    OrbisSaveDataDialogMode mode;
+    OrbisSaveDataDialogType type;
+    bool back_enabled;
+    SddEntry *entries; // new item first, then the listed saves in the game's order
+    int entry_count;
+    int focus;          // initially selected entry
+    uint32_t focus_pos; // the game's OrbisSaveDataDialogFocusPos
+    int first_save;     // index of the first existing save, -1 if none
+    uint32_t sys_type;
+    uint64_t sys_value;
+    uint32_t user_btn;
+    char *msg;             // user message / progress text (UTF-8), may be NULL
+    uint32_t bar_sys_type; // progress bar system message, used when msg is NULL
+    uint32_t progress;     // progress bar value, percent (ProgressBarInc / ProgressBarSetValue)
+    uint32_t error_code;
+} SddSpec;
+
+// What the window shows for a dialog, in the player's language (UTF-8).
+typedef struct SddContent {
+    char title[64];   // the list's title ("Load Game"), else "Saved Data"
+    char text[4224];  // the message; for a list its prompt
+    char info[1536];  // the save a message is about, "" if none
+    bool list;        // the entries are offered to choose from
+    bool with_bar;    // a progress bar under the text
+    int button_count; // 0: no button, the dialog stays up until the game closes it
+    const char *buttons[2]; // buttons[0] confirms (and takes the focus)
+    bool second_cancels;    // the second button cancels instead of answering "no"
+} SddContent;
+
+void ps4_savedata_dialog_describe(const SddSpec *s, SddContent *c);
+// The label of a list entry: title, details, date and size, on one line.
+void ps4_savedata_dialog_entry_label(const SddEntry *e, char *out, size_t out_size);
+
+// Shows dialog `serial` (s is valid during the call only); false when no window can be shown,
+// and the library then answers automatically. Called with the library's lock held: it must not
+// call back into the library.
+bool ps4_savedata_dialog_ui_show(const SddSpec *s, uint32_t serial);
+// The progress bar of dialog `serial` moved (percent, not clamped).
+void ps4_savedata_dialog_ui_progress(uint32_t serial, uint32_t percent);
+// The game closed the dialog: take down the window left open.
+void ps4_savedata_dialog_ui_dismiss(void);
+// The player's answer to dialog `serial` (ignored for an earlier one). A list reports the chosen
+// entry, -1 for Back; the other modes press the confirming button, the second button, or cancel.
+void ps4_savedata_dialog_choose(uint32_t serial, int index);
+void ps4_savedata_dialog_answer(uint32_t serial, bool affirmative, bool cancel);
 
 // Shims
 void shim_sceSaveDataDialogInitialize(GuestContext *ctx);

@@ -2,13 +2,14 @@
 // user messages, error codes, progress bar).
 //
 // Struct layouts, button/result semantics and system message texts follow
-// shadPS4 (core/libraries/save_data/dialog, GPL-2.0-or-later). The list and the
-// messages are shown as native macOS alerts on the host main thread while the
-// dialog stays RUNNING, so the game keeps rendering and polling
-// sceSaveDataDialogUpdateStatus as on the console. Non-interactive runs
-// (PS4_RECOMP_HEADLESS, or no terminal and not launched as an app bundle)
-// answer automatically; PS4_SAVEDATA_DIALOG=ui|auto forces either behavior and
-// PS4_SAVEDATA_DIALOG_PICK=first|new|latest|<dirName> selects the automatic
+// shadPS4 (core/libraries/save_data/dialog, GPL-2.0-or-later). The dialog is
+// shown in a host window (ps4_savedata_dialog_ui_show: AppKit alerts and panels
+// on macOS, an activity panel on Android) while it stays RUNNING, so the game
+// keeps rendering and polling sceSaveDataDialogUpdateStatus as on the console.
+// When no window can be shown (PS4_RECOMP_HEADLESS, PS4_SAVEDATA_DIALOG=auto, a
+// macOS run without a terminal or app bundle, Android before the activity exists)
+// the dialog is answered automatically; PS4_SAVEDATA_DIALOG=ui forces the window
+// and PS4_SAVEDATA_DIALOG_PICK=first|new|latest|<dirName> selects the automatic
 // list answer (default: see sdd_auto_pick); a comma-separated sequence answers the
 // lists in the order they open (the last choice repeats), e.g. "new,gameUser0" for a
 // game that offers a save list before its load list.
@@ -17,9 +18,8 @@
 // sceCommonDialogInitialize and takes the common dialog slot (BUSY while another dialog holds
 // it), Terminate closes a running dialog and frees the slot, Close / ProgressBarInc /
 // ProgressBarSetValue need a RUNNING dialog. Dialogs that stay up until the game closes them
-// (progress bar, "Saving..." message, user message without buttons) are shown as a
-// non-modal panel; the progress bar mode adds a bar fed by the ProgressBar calls (percent).
-#import <Cocoa/Cocoa.h>
+// (progress bar, "Saving..." message, user message without buttons) have no button; the
+// progress bar mode adds a bar fed by the ProgressBar calls (percent).
 #include "ps4_savedata_dialog.h"
 #include "ps4_common_dialog.h"
 #include "ps4_savedata.h"
@@ -32,7 +32,6 @@
 
 int ps4_host_choose_language(void); // libSceSystemService/ps4_settings.c
 
-#define SDD_DIRNAME_SIZE 32
 #define SDD_MAX_ITEMS 256
 
 // Guest structures (PS4 SysV layout).
@@ -95,63 +94,28 @@ enum { SDD_SYS_NODATA = 1, SDD_SYS_CONFIRM = 2, SDD_SYS_OVERWRITE = 3, SDD_SYS_N
 
 #define SDD_SDK_450 0x4500000u // SDK 4.50: NO / plain OK stop mapping to USER_CANCELED
 
-typedef struct SddEntry {
-    char dir[SDD_DIRNAME_SIZE]; // "" = the "new saved data" item
-    bool is_new;
-    Ps4SaveDataParam param;
-    uint64_t bytes;
-} SddEntry;
-
-// Host copy of everything one open dialog needs (guest memory is not touched from the UI).
-typedef struct SddSpec {
-    OrbisSaveDataDialogMode mode;
-    OrbisSaveDataDialogType type;
-    bool back_enabled;
-    SddEntry *entries; // new item first, then the listed saves in the game's order
-    int entry_count;
-    int focus;         // initially selected entry
-    uint32_t focus_pos; // the game's OrbisSaveDataDialogFocusPos
-    int first_save;    // index of the first existing save, -1 if none
-    uint32_t sys_type;
-    uint64_t sys_value;
-    uint32_t user_btn;
-    char *msg;         // user message / progress text (UTF-8), may be NULL
-    uint32_t bar_sys_type; // progress bar system message, used when msg is NULL
-    uint32_t progress; // progress bar value, percent (ProgressBarInc / ProgressBarSetValue)
-    uint32_t error_code;
-} SddSpec;
-
 static pthread_mutex_t g_sdd_mutex = PTHREAD_MUTEX_INITIALIZER;
 static OrbisCommonDialogStatus g_sdd_status = ORBIS_COMMON_DIALOG_STATUS_NONE;
 static OrbisSaveDataDialogParam g_sdd_param;
 static OrbisSaveDataDialogResult g_sdd_result;
 static SddSpec g_sdd_spec;
-static uint64_t g_sdd_generation; // bumped on every Open/Close/Terminate
+static uint32_t g_sdd_generation; // the dialog serial, bumped on every Open/Close/Terminate
+static bool g_sdd_ui;             // the running dialog is shown in a window
 static char g_sdd_sel_dir[SDD_DIRNAME_SIZE];
 static bool g_sdd_sel_has_param;
 static Ps4SaveDataParam g_sdd_sel_param;
 static uint32_t g_sdd_sdk_version;
-static NSAlert *g_sdd_alert; // main thread only
-static NSPanel *g_sdd_panel;  // main thread only: the panel of a dialog that waits for Close
-static NSProgressIndicator *g_sdd_panel_bar;
-static uint64_t g_sdd_panel_gen;
 
 static bool sdd_russian(void) { return ps4_host_choose_language() == 8; }
-#define TR(en, ru) (sdd_russian() ? @"" ru : @"" en)
+#define TR(en, ru) (sdd_russian() ? ru : en)
 
-static bool sdd_interactive(void) {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
-    bool ui;
+// PS4_SAVEDATA_DIALOG=auto, or a headless run without PS4_SAVEDATA_DIALOG=ui, answers every
+// dialog automatically; otherwise the window decides whether it can be shown.
+static bool sdd_auto_forced(void) {
     const char *e = getenv("PS4_SAVEDATA_DIALOG");
-    if (e && strcmp(e, "ui") == 0) ui = true;
-    else if (e && strcmp(e, "auto") == 0) ui = false;
-    else if (getenv("PS4_RECOMP_HEADLESS")) ui = false;
-    else if (isatty(fileno(stdin)) || isatty(fileno(stdout))) ui = true;
-    // Started from Finder/Dock/open(1): no terminal, but a player in front of the window.
-    else ui = [[[NSBundle mainBundle] bundlePath] hasSuffix:@".app"];
-    cached = ui ? 1 : 0;
-    return ui;
+    if (e && strcmp(e, "ui") == 0) return false;
+    if (e && strcmp(e, "auto") == 0) return true;
+    return getenv("PS4_RECOMP_HEADLESS") != NULL;
 }
 
 static void sdd_spec_free(SddSpec *s) {
@@ -283,7 +247,7 @@ static void sdd_build_spec(const GuestContext *ctx, const OrbisSaveDataDialogPar
 
 // True when the dialog has no confirming button and stays up until the game closes it
 // (progress bar, "Saving..." system message, user message without buttons).
-static bool sdd_waits_for_close(const SddSpec *s) {
+bool ps4_savedata_dialog_waits_for_close(const SddSpec *s) {
     switch (s->mode) {
     case ORBIS_SAVE_DATA_DIALOG_MODE_PROGRESS_BAR: return true;
     case ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG: return s->sys_type == SDD_SYS_PROGRESS;
@@ -421,292 +385,246 @@ static int sdd_auto_pick(const SddSpec *s) {
 }
 
 //----------------------------------------------------------------------------
-// Native UI (host main thread)
+// What the window shows, and the answers it reports
 //----------------------------------------------------------------------------
 
-static NSString *sdd_ns(const char *s) {
-    NSString *r = s ? [NSString stringWithUTF8String:s] : nil;
-    return r ? r : @"";
-}
-
-static NSString *sdd_size_string(uint64_t bytes) {
-    return [NSByteCountFormatter stringFromByteCount:(long long)bytes countStyle:NSByteCountFormatterCountStyleFile];
-}
-
-static NSString *sdd_entry_label(const SddEntry *e) {
-    if (e->is_new) {
-        NSString *t = sdd_ns(e->param.title);
-        return [@"+ " stringByAppendingString:t.length ? t : TR("New saved data", "Новое сохранение")];
+// A size in the units of a file manager (decimal: 1 KB = 1000 bytes).
+static void sdd_size_string(uint64_t bytes, char *out, size_t out_size) {
+    if (bytes < 1000) {
+        snprintf(out, out_size, "%llu bytes", (unsigned long long)bytes);
+        return;
     }
-    NSString *title = sdd_ns(e->param.subTitle);
-    if (!title.length) title = sdd_ns(e->param.title);
-    if (!title.length) title = sdd_ns(e->dir);
-    NSString *detail = [[sdd_ns(e->param.detail) componentsSeparatedByCharactersInSet:
-                            [NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" · "];
-    NSDateFormatter *df = [[NSDateFormatter alloc] init];
-    df.dateFormat = @"dd.MM.yyyy HH:mm";
-    NSString *date = [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)e->param.mtime]];
-    NSMutableString *s = [NSMutableString stringWithString:title];
-    if (detail.length) [s appendFormat:@"  —  %@", detail];
-    [s appendFormat:@"  —  %@, %@", date, sdd_size_string(e->bytes)];
-    return s;
+    static const char *const units[] = {"KB", "MB", "GB", "TB"};
+    double v = (double)bytes / 1000.0;
+    int u = 0;
+    while (v >= 1000.0 && u < 3) {
+        v /= 1000.0;
+        u++;
+    }
+    snprintf(out, out_size, v < 10.0 ? "%.1f %s" : "%.0f %s", v, units[u]);
 }
 
-static NSString *sdd_system_text(const SddSpec *s, bool *yesno, bool *show_cancel) {
+void ps4_savedata_dialog_entry_label(const SddEntry *e, char *out, size_t out_size) {
+    if (e->is_new) {
+        snprintf(out, out_size, "+ %s", e->param.title[0] ? e->param.title : TR("New saved data", "Новое сохранение"));
+        return;
+    }
+    const char *title = e->param.subTitle[0] ? e->param.subTitle : e->param.title[0] ? e->param.title : e->dir;
+    snprintf(out, out_size, "%s", title);
+    size_t n = strlen(out);
+    // The detail lines, joined.
+    const char *d = e->param.detail;
+    const size_t dlen = strnlen(d, sizeof(e->param.detail));
+    bool line_start = true, first_line = true;
+    for (size_t i = 0; i < dlen && n + 8 < out_size; i++) {
+        if (d[i] == '\n' || d[i] == '\r') {
+            line_start = true;
+            continue;
+        }
+        if (line_start) {
+            snprintf(out + n, out_size - n, "%s", first_line ? "  ·  " : " · ");
+            n = strlen(out);
+            line_start = first_line = false;
+        }
+        if (n + 1 < out_size) {
+            out[n++] = d[i];
+            out[n] = '\0';
+        }
+    }
+    char date[32] = "";
+    const time_t t = (time_t)e->param.mtime;
+    struct tm tm;
+    if (localtime_r(&t, &tm)) strftime(date, sizeof(date), "%d.%m.%Y %H:%M", &tm);
+    char size[32];
+    sdd_size_string(e->bytes, size, sizeof(size));
+    if (n < out_size) snprintf(out + n, out_size - n, "  ·  %s, %s", date, size);
+}
+
+// The text of a system message; *yesno: Yes/No buttons, *show_cancel: a Cancel button.
+static void sdd_system_text(const SddSpec *s, char *out, size_t out_size, bool *yesno, bool *show_cancel) {
     *yesno = false;
     *show_cancel = false;
-    OrbisSaveDataDialogType t = s->type;
+    const OrbisSaveDataDialogType t = s->type;
 #define M(save, load, del) (t == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD ? (load) : t == ORBIS_SAVE_DATA_DIALOG_TYPE_DELETE ? (del) : (save))
-    NSString *need = sdd_size_string(s->sys_value * 32768ULL);
+    const char *text = NULL;
     switch (s->sys_type) {
-    case SDD_SYS_NODATA: return TR("There is no saved data.", "Нет сохраненных данных.");
+    case SDD_SYS_NODATA: text = TR("There is no saved data.", "Нет сохраненных данных."); break;
     case SDD_SYS_PROGRESS:
-        return M(TR("Saving...", "Сохранение..."), TR("Loading...", "Загрузка..."), TR("Deleting...", "Удаление..."));
+        text = M(TR("Saving...", "Сохранение..."), TR("Loading...", "Загрузка..."), TR("Deleting...", "Удаление..."));
+        break;
     case SDD_SYS_CONFIRM:
         *yesno = true;
-        return M(TR("Do you want to save?", "Сохранить?"),
+        text = M(TR("Do you want to save?", "Сохранить?"),
                  TR("Do you want to load this saved data?", "Загрузить эти сохраненные данные?"),
                  TR("Do you want to delete this saved data?", "Удалить эти сохраненные данные?"));
+        break;
     case SDD_SYS_OVERWRITE:
         *yesno = true;
-        return TR("Do you want to overwrite the existing saved data?", "Перезаписать существующие сохраненные данные?");
+        text = TR("Do you want to overwrite the existing saved data?", "Перезаписать существующие сохраненные данные?");
+        break;
     case SDD_SYS_NOSPACE:
-    case SDD_SYS_NOSPACE_CONTINUABLE:
-        return [NSString stringWithFormat:TR("There is not enough space to save the data. %@ of free space is required.",
-                                             "Недостаточно места для сохранения. Требуется свободного места: %@."), need];
-    case SDD_SYS_FILE_CORRUPTED: return TR("The saved data is corrupted.", "Сохраненные данные повреждены.");
+    case SDD_SYS_NOSPACE_CONTINUABLE: {
+        char need[32];
+        sdd_size_string(s->sys_value * 32768ULL, need, sizeof(need));
+        snprintf(out, out_size,
+                 TR("There is not enough space to save the data. %s of free space is required.",
+                    "Недостаточно места для сохранения. Требуется свободного места: %s."),
+                 need);
+        return;
+    }
+    case SDD_SYS_FILE_CORRUPTED: text = TR("The saved data is corrupted.", "Сохраненные данные повреждены."); break;
     case SDD_SYS_FINISHED:
-        return M(TR("Saved successfully.", "Сохранение завершено."), TR("Loading complete.", "Загрузка завершена."),
+        text = M(TR("Saved successfully.", "Сохранение завершено."), TR("Loading complete.", "Загрузка завершена."),
                  TR("Deletion complete.", "Удаление завершено."));
+        break;
     case SDD_SYS_CORRUPTED_AND_DELETED:
         *show_cancel = s->back_enabled;
-        return TR("The saved data is corrupted and will be deleted.", "Сохраненные данные повреждены и будут удалены.");
+        text = TR("The saved data is corrupted and will be deleted.", "Сохраненные данные повреждены и будут удалены.");
+        break;
     case SDD_SYS_CORRUPTED_AND_CREATED:
         *show_cancel = s->back_enabled;
-        return TR("The saved data is corrupted. It will be deleted and new saved data will be created.",
+        text = TR("The saved data is corrupted. It will be deleted and new saved data will be created.",
                   "Сохраненные данные повреждены. Они будут удалены, и будут созданы новые.");
+        break;
     case SDD_SYS_CORRUPTED_AND_RESTORE:
         *show_cancel = s->back_enabled;
-        return TR("The saved data is corrupted. The data backed up by the system will be restored.",
+        text = TR("The saved data is corrupted. The data backed up by the system will be restored.",
                   "Сохраненные данные повреждены. Будет восстановлена резервная копия.");
-    case SDD_SYS_TOTAL_SIZE_EXCEEDED: return TR("Cannot create more saved data.", "Невозможно создать больше сохраненных данных.");
-    default: return [NSString stringWithFormat:@"(system message %u)", s->sys_type];
+        break;
+    case SDD_SYS_TOTAL_SIZE_EXCEEDED:
+        text = TR("Cannot create more saved data.", "Невозможно создать больше сохраненных данных.");
+        break;
+    default: snprintf(out, out_size, "(system message %u)", s->sys_type); return;
     }
 #undef M
-}
-
-// Runs the modal alert for the dialog opened as generation `gen` (main thread).
-static void sdd_show_ui_main(uint64_t gen) {
-    @autoreleasepool {
-        pthread_mutex_lock(&g_sdd_mutex);
-        if (gen != g_sdd_generation || g_sdd_status != ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
-            pthread_mutex_unlock(&g_sdd_mutex);
-            return;
-        }
-        // Copy what the UI needs; the spec may be replaced by a later Open/Terminate.
-        OrbisSaveDataDialogMode mode = g_sdd_spec.mode;
-        OrbisSaveDataDialogType type = g_sdd_spec.type;
-        bool back_enabled = g_sdd_spec.back_enabled;
-        int entry_count = g_sdd_spec.entry_count, focus = g_sdd_spec.focus, first_save = g_sdd_spec.first_save;
-        uint32_t user_btn = g_sdd_spec.user_btn, error_code = g_sdd_spec.error_code;
-        bool yesno = false, sys_cancel = false;
-        NSString *sys_text = mode == ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG
-                                 ? sdd_system_text(&g_sdd_spec, &yesno, &sys_cancel) : nil;
-        NSMutableArray<NSString *> *labels = [NSMutableArray array];
-        for (int i = 0; i < entry_count; i++) [labels addObject:sdd_entry_label(&g_sdd_spec.entries[i])];
-        NSString *msg = sdd_ns(g_sdd_spec.msg);
-        pthread_mutex_unlock(&g_sdd_mutex);
-
-        [NSApplication sharedApplication];
-        [NSApp activateIgnoringOtherApps:YES];
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.alertStyle = NSAlertStyleInformational;
-        NSPopUpButton *popup = nil;
-        bool has_second = false, second_is_cancel = false;
-        NSString *info = first_save >= 0 ? labels[first_save] : (entry_count > 0 ? labels[0] : nil);
-
-        switch (mode) {
-        case ORBIS_SAVE_DATA_DIALOG_MODE_LIST: {
-            alert.messageText = type == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD ? TR("Load Game", "Загрузка игры")
-                              : type == ORBIS_SAVE_DATA_DIALOG_TYPE_DELETE ? TR("Delete Saved Data", "Удаление сохранений")
-                              : TR("Save Game", "Сохранение игры");
-            if (entry_count == 0) {
-                alert.informativeText = TR("There is no saved data.", "Нет сохраненных данных.");
-                [alert addButtonWithTitle:TR("Back", "Назад")];
-                break;
-            }
-            alert.informativeText = TR("Choose saved data:", "Выберите сохранение:");
-            popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 680, 28) pullsDown:NO];
-            for (int i = 0; i < entry_count; i++) {
-                // Through the menu, so identical labels are kept as separate items.
-                [popup.menu addItemWithTitle:labels[i] action:nil keyEquivalent:@""];
-            }
-            [popup selectItemAtIndex:focus];
-            alert.accessoryView = popup;
-            [alert addButtonWithTitle:type == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD ? TR("Load", "Загрузить")
-                                     : type == ORBIS_SAVE_DATA_DIALOG_TYPE_DELETE ? TR("Delete", "Удалить")
-                                     : TR("Save", "Сохранить")];
-            if (back_enabled) {
-                [alert addButtonWithTitle:TR("Back", "Назад")];
-                has_second = second_is_cancel = true;
-            }
-            break;
-        }
-        case ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG:
-            alert.messageText = sys_text;
-            if (info) alert.informativeText = info;
-            [alert addButtonWithTitle:yesno ? TR("Yes", "Да") : TR("OK", "OK")];
-            if (yesno) {
-                [alert addButtonWithTitle:TR("No", "Нет")];
-                has_second = true;
-            } else if (sys_cancel) {
-                [alert addButtonWithTitle:TR("Cancel", "Отмена")];
-                has_second = second_is_cancel = true;
-            }
-            break;
-        case ORBIS_SAVE_DATA_DIALOG_MODE_USER_MSG:
-            alert.messageText = msg.length ? msg : @" ";
-            if (info) alert.informativeText = info;
-            if (user_btn == SDD_BTN_YESNO) {
-                [alert addButtonWithTitle:TR("Yes", "Да")];
-                [alert addButtonWithTitle:TR("No", "Нет")];
-                has_second = true;
-            } else {
-                [alert addButtonWithTitle:TR("OK", "OK")];
-                if (user_btn == SDD_BTN_OKCANCEL) {
-                    [alert addButtonWithTitle:TR("Cancel", "Отмена")];
-                    has_second = second_is_cancel = true;
-                }
-            }
-            break;
-        case ORBIS_SAVE_DATA_DIALOG_MODE_ERROR_CODE:
-            alert.messageText = error_code == 0x809F0008u ? TR("There is no saved data.", "Нет сохраненных данных.")
-                              : error_code == 0x809F000Fu ? TR("The saved data is corrupted.", "Сохраненные данные повреждены.")
-                              : [NSString stringWithFormat:TR("An error has occurred. (%08X)", "Произошла ошибка. (%08X)"), error_code];
-            if (info) alert.informativeText = info;
-            [alert addButtonWithTitle:TR("OK", "OK")];
-            break;
-        default:
-            alert.messageText = TR("Saved data", "Сохраненные данные");
-            [alert addButtonWithTitle:TR("OK", "OK")];
-            break;
-        }
-
-        g_sdd_alert = alert;
-        NSModalResponse resp = [alert runModal];
-        g_sdd_alert = nil;
-        NSInteger sel = popup ? popup.indexOfSelectedItem : -1;
-
-        pthread_mutex_lock(&g_sdd_mutex);
-        if (gen == g_sdd_generation && g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
-            bool first = resp == NSAlertFirstButtonReturn;
-            bool cancel = !first && (resp == NSModalResponseAbort || second_is_cancel || !has_second);
-            if (mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST) {
-                if (first && sel >= 0)
-                    sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_OK, SDD_BUTTON_INVALID, (int)sel);
-                else
-                    sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED, SDD_BUTTON_INVALID, -1);
-            } else {
-                sdd_answer_locked(first, cancel);
-            }
-        }
-        pthread_mutex_unlock(&g_sdd_mutex);
-    }
+    snprintf(out, out_size, "%s", text);
 }
 
 // Text of a progress bar dialog: its message, else the system message it asks for (shadPS4
 // ProgressBarState).
-static NSString *sdd_progress_text(const SddSpec *s) {
-    if (s->msg) return sdd_ns(s->msg);
+static void sdd_progress_text(const SddSpec *s, char *out, size_t out_size) {
+    if (s->msg) {
+        snprintf(out, out_size, "%s", s->msg);
+        return;
+    }
     switch (s->bar_sys_type) {
     case SDD_PROGRESS_SYS_PROGRESS: {
         bool yesno, show_cancel;
         SddSpec sys = *s;
         sys.sys_type = SDD_SYS_PROGRESS;
-        return sdd_system_text(&sys, &yesno, &show_cancel);
+        sdd_system_text(&sys, out, out_size, &yesno, &show_cancel);
+        return;
     }
-    case SDD_PROGRESS_SYS_RESTORE: return TR("Restoring saved data...", "Восстановление сохраненных данных...");
-    default: return @"";
+    case SDD_PROGRESS_SYS_RESTORE:
+        snprintf(out, out_size, "%s", TR("Restoring saved data...", "Восстановление сохраненных данных..."));
+        return;
+    default: out[0] = '\0'; return;
     }
 }
 
-static NSTextField *sdd_label(NSString *text, CGFloat size, bool bold) {
-    NSTextField *l = [NSTextField wrappingLabelWithString:text];
-    l.font = bold ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size];
-    l.alignment = NSTextAlignmentCenter;
-    [l.widthAnchor constraintEqualToConstant:440].active = YES;
-    return l;
-}
+void ps4_savedata_dialog_describe(const SddSpec *s, SddContent *c) {
+    memset(c, 0, sizeof(*c));
+    snprintf(c->title, sizeof(c->title), "%s", TR("Saved Data", "Сохраненные данные"));
+    // The save a message is about: the listed one, else the only entry.
+    const int item = s->first_save >= 0 ? s->first_save : (s->entry_count > 0 ? 0 : -1);
+    if (s->mode != ORBIS_SAVE_DATA_DIALOG_MODE_LIST && item >= 0)
+        ps4_savedata_dialog_entry_label(&s->entries[item], c->info, sizeof(c->info));
+    bool yesno = false, show_cancel = false;
 
-// Shows the panel of a dialog that stays up until the game closes it, opened as generation
-// `gen` (main thread).
-static void sdd_show_panel_main(uint64_t gen) {
-    @autoreleasepool {
-        pthread_mutex_lock(&g_sdd_mutex);
-        if (gen != g_sdd_generation || g_sdd_status != ORBIS_COMMON_DIALOG_STATUS_RUNNING) {
-            pthread_mutex_unlock(&g_sdd_mutex);
-            return;
+    if (ps4_savedata_dialog_waits_for_close(s)) { // no button: the game closes it
+        if (s->mode == ORBIS_SAVE_DATA_DIALOG_MODE_PROGRESS_BAR) {
+            c->with_bar = true;
+            sdd_progress_text(s, c->text, sizeof(c->text));
+        } else if (s->mode == ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG) {
+            sdd_system_text(s, c->text, sizeof(c->text), &yesno, &show_cancel);
+        } else {
+            snprintf(c->text, sizeof(c->text), "%s", s->msg ? s->msg : "");
         }
-        const bool with_bar = g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_PROGRESS_BAR;
-        bool yesno, show_cancel;
-        NSString *text = with_bar ? sdd_progress_text(&g_sdd_spec)
-                         : g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG
-                             ? sdd_system_text(&g_sdd_spec, &yesno, &show_cancel)
-                             : sdd_ns(g_sdd_spec.msg);
-        const int item = g_sdd_spec.first_save >= 0 ? g_sdd_spec.first_save : (g_sdd_spec.entry_count > 0 ? 0 : -1);
-        NSString *info = item >= 0 ? sdd_entry_label(&g_sdd_spec.entries[item]) : nil;
-        const uint32_t progress = g_sdd_spec.progress;
-        pthread_mutex_unlock(&g_sdd_mutex);
+        return;
+    }
 
-        if (g_sdd_panel) [g_sdd_panel orderOut:nil];
-        [NSApplication sharedApplication];
-        NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 480, 120)
-                                                    styleMask:NSWindowStyleMaskTitled
-                                                      backing:NSBackingStoreBuffered
-                                                        defer:NO];
-        panel.title = TR("Saved Data", "Сохраненные данные");
-        panel.releasedWhenClosed = NO;
-        panel.floatingPanel = YES;
-        NSStackView *stack = [[NSStackView alloc] init];
-        stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-        stack.alignment = NSLayoutAttributeCenterX;
-        stack.spacing = 10;
-        stack.edgeInsets = NSEdgeInsetsMake(16, 20, 16, 20);
-        if (info) [stack addArrangedSubview:sdd_label(info, 11, false)];
-        if (text.length) [stack addArrangedSubview:sdd_label(text, 13, true)];
-        NSProgressIndicator *bar = nil;
-        if (with_bar) {
-            bar = [[NSProgressIndicator alloc] init];
-            bar.style = NSProgressIndicatorStyleBar;
-            bar.indeterminate = NO;
-            bar.minValue = 0;
-            bar.maxValue = 100;
-            bar.doubleValue = progress > 100 ? 100 : progress;
-            [bar.widthAnchor constraintEqualToConstant:440].active = YES;
-            [stack addArrangedSubview:bar];
+    switch (s->mode) {
+    case ORBIS_SAVE_DATA_DIALOG_MODE_LIST: {
+        const OrbisSaveDataDialogType t = s->type;
+        snprintf(c->title, sizeof(c->title), "%s",
+                 t == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD     ? TR("Load Game", "Загрузка игры")
+                 : t == ORBIS_SAVE_DATA_DIALOG_TYPE_DELETE ? TR("Delete Saved Data", "Удаление сохранений")
+                                                           : TR("Save Game", "Сохранение игры"));
+        if (s->entry_count == 0) {
+            snprintf(c->text, sizeof(c->text), "%s", TR("There is no saved data.", "Нет сохраненных данных."));
+            c->buttons[c->button_count++] = TR("Back", "Назад");
+            break;
         }
-        panel.contentView = stack;
-        [panel center];
-        [panel orderFrontRegardless];
-        g_sdd_panel = panel;
-        g_sdd_panel_bar = bar;
-        g_sdd_panel_gen = gen;
+        c->list = true;
+        snprintf(c->text, sizeof(c->text), "%s", TR("Choose saved data:", "Выберите сохранение:"));
+        c->buttons[c->button_count++] = t == ORBIS_SAVE_DATA_DIALOG_TYPE_LOAD     ? TR("Load", "Загрузить")
+                                        : t == ORBIS_SAVE_DATA_DIALOG_TYPE_DELETE ? TR("Delete", "Удалить")
+                                                                                  : TR("Save", "Сохранить");
+        if (s->back_enabled) {
+            c->buttons[c->button_count++] = TR("Back", "Назад");
+            c->second_cancels = true;
+        }
+        break;
+    }
+    case ORBIS_SAVE_DATA_DIALOG_MODE_SYSTEM_MSG:
+        sdd_system_text(s, c->text, sizeof(c->text), &yesno, &show_cancel);
+        c->buttons[c->button_count++] = yesno ? TR("Yes", "Да") : "OK";
+        if (yesno) {
+            c->buttons[c->button_count++] = TR("No", "Нет");
+        } else if (show_cancel) {
+            c->buttons[c->button_count++] = TR("Cancel", "Отмена");
+            c->second_cancels = true;
+        }
+        break;
+    case ORBIS_SAVE_DATA_DIALOG_MODE_USER_MSG:
+        snprintf(c->text, sizeof(c->text), "%s", s->msg ? s->msg : "");
+        if (s->user_btn == SDD_BTN_YESNO) {
+            c->buttons[c->button_count++] = TR("Yes", "Да");
+            c->buttons[c->button_count++] = TR("No", "Нет");
+        } else {
+            c->buttons[c->button_count++] = "OK";
+            if (s->user_btn == SDD_BTN_OKCANCEL) {
+                c->buttons[c->button_count++] = TR("Cancel", "Отмена");
+                c->second_cancels = true;
+            }
+        }
+        break;
+    case ORBIS_SAVE_DATA_DIALOG_MODE_ERROR_CODE:
+        if (s->error_code == 0x809F0008u) {
+            snprintf(c->text, sizeof(c->text), "%s", TR("There is no saved data.", "Нет сохраненных данных."));
+        } else if (s->error_code == 0x809F000Fu) {
+            snprintf(c->text, sizeof(c->text), "%s", TR("The saved data is corrupted.", "Сохраненные данные повреждены."));
+        } else {
+            snprintf(c->text, sizeof(c->text), TR("An error has occurred. (%08X)", "Произошла ошибка. (%08X)"),
+                     s->error_code);
+        }
+        c->buttons[c->button_count++] = "OK";
+        break;
+    default:
+        c->buttons[c->button_count++] = "OK";
+        break;
     }
 }
 
-// Moves the bar of the panel opened as generation `gen` (main thread).
-static void sdd_update_panel_main(uint64_t gen, uint32_t progress) {
-    if (g_sdd_panel_bar && g_sdd_panel_gen == gen) g_sdd_panel_bar.doubleValue = progress > 100 ? 100 : progress;
+void ps4_savedata_dialog_choose(uint32_t serial, int index) {
+    pthread_mutex_lock(&g_sdd_mutex);
+    if (serial == g_sdd_generation && g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING &&
+        g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST) {
+        if (index >= 0 && index < g_sdd_spec.entry_count)
+            sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_OK, SDD_BUTTON_INVALID, index);
+        else
+            sdd_finish_locked(ORBIS_COMMON_DIALOG_RESULT_USER_CANCELED, SDD_BUTTON_INVALID, -1);
+    }
+    pthread_mutex_unlock(&g_sdd_mutex);
 }
 
-// Dismisses an alert or panel left open by a dialog that the game closed (main thread).
-static void sdd_dismiss_ui_main(void) {
-    if (g_sdd_alert) [NSApp abortModal];
-    if (g_sdd_panel) {
-        [g_sdd_panel orderOut:nil];
-        g_sdd_panel = nil;
-        g_sdd_panel_bar = nil;
+void ps4_savedata_dialog_answer(uint32_t serial, bool affirmative, bool cancel) {
+    pthread_mutex_lock(&g_sdd_mutex);
+    if (serial == g_sdd_generation && g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING &&
+        g_sdd_spec.mode != ORBIS_SAVE_DATA_DIALOG_MODE_LIST) {
+        sdd_answer_locked(affirmative, cancel);
     }
+    pthread_mutex_unlock(&g_sdd_mutex);
 }
 
 //----------------------------------------------------------------------------
@@ -763,9 +681,10 @@ static int32_t sdd_open(const GuestContext *ctx, const OrbisSaveDataDialogParam 
     memset(g_sdd_sel_dir, 0, sizeof(g_sdd_sel_dir));
     g_sdd_sel_has_param = false;
     g_sdd_status = ORBIS_COMMON_DIALOG_STATUS_RUNNING;
-    uint64_t gen = ++g_sdd_generation;
-    bool until_close = sdd_waits_for_close(&spec);
-    bool ui = sdd_interactive();
+    const uint32_t gen = ++g_sdd_generation;
+    const bool until_close = ps4_savedata_dialog_waits_for_close(&spec);
+    g_sdd_ui = !sdd_auto_forced() && ps4_savedata_dialog_ui_show(&g_sdd_spec, gen);
+    const bool ui = g_sdd_ui;
 
     fprintf(stderr, "[ps4-savedata-dialog] Open: mode=%d dispType=%d entries=%d focus=%d(pos %u) sys=%u user_btn=%u err=0x%x sdk=0x%x %s\n",
             (int)param->mode, (int)param->dispType, spec.entry_count, spec.focus, spec.focus_pos, spec.sys_type, spec.user_btn,
@@ -783,12 +702,6 @@ static int32_t sdd_open(const GuestContext *ctx, const OrbisSaveDataDialogParam 
                 spec.entries[i].param.detail);
     }
     pthread_mutex_unlock(&g_sdd_mutex);
-
-    if (ui && until_close) {
-        dispatch_async(dispatch_get_main_queue(), ^{ sdd_show_panel_main(gen); });
-    } else if (ui) {
-        dispatch_async(dispatch_get_main_queue(), ^{ sdd_show_ui_main(gen); });
-    }
     return 0;
 }
 
@@ -805,8 +718,8 @@ OrbisCommonDialogStatus sceSaveDataDialogGetStatus(void) {
 
 OrbisCommonDialogStatus sceSaveDataDialogUpdateStatus(void) {
     pthread_mutex_lock(&g_sdd_mutex);
-    if (g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING && !sdd_waits_for_close(&g_sdd_spec) &&
-        !sdd_interactive()) {
+    if (g_sdd_status == ORBIS_COMMON_DIALOG_STATUS_RUNNING && !ps4_savedata_dialog_waits_for_close(&g_sdd_spec) &&
+        !g_sdd_ui) {
         // Automatic answer: the picked list entry, or the affirmative button.
         if (g_sdd_spec.mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST) {
             int sel = sdd_auto_pick(&g_sdd_spec);
@@ -883,7 +796,7 @@ int32_t sceSaveDataDialogTerminate(void) {
         sdd_spec_free(&g_sdd_spec);
     }
     pthread_mutex_unlock(&g_sdd_mutex);
-    if (was_running) dispatch_async(dispatch_get_main_queue(), ^{ sdd_dismiss_ui_main(); });
+    if (was_running) ps4_savedata_dialog_ui_dismiss();
     if (rc == 0) ps4_common_dialog_release();
     return rc;
 }
@@ -896,7 +809,7 @@ int32_t sceSaveDataDialogClose(const void *param) {
     const bool was_running = sdd_close_locked();
     pthread_mutex_unlock(&g_sdd_mutex);
     if (!was_running) return ORBIS_COMMON_DIALOG_ERROR_NOT_RUNNING;
-    dispatch_async(dispatch_get_main_queue(), ^{ sdd_dismiss_ui_main(); });
+    ps4_savedata_dialog_ui_dismiss();
     return 0;
 }
 
@@ -920,12 +833,13 @@ static int32_t sdd_lock_progress_bar(uint32_t target) {
     return rc;
 }
 
-// Hands the new value to the panel and releases g_sdd_mutex.
+// Hands the new value to the window and releases g_sdd_mutex.
 static void sdd_unlock_progress_bar(void) {
-    const uint64_t gen = g_sdd_generation;
+    const uint32_t gen = g_sdd_generation;
     const uint32_t progress = g_sdd_spec.progress;
+    const bool ui = g_sdd_ui;
     pthread_mutex_unlock(&g_sdd_mutex);
-    if (sdd_interactive()) dispatch_async(dispatch_get_main_queue(), ^{ sdd_update_panel_main(gen, progress); });
+    if (ui) ps4_savedata_dialog_ui_progress(gen, progress);
 }
 
 int32_t sceSaveDataDialogProgressBarInc(uint32_t target, uint32_t delta) {

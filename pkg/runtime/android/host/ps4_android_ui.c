@@ -3,11 +3,11 @@
 // The system dialogs of a title on Android: the host functions the macOS host layer implements as
 // AppKit panels (ps4_msg_dialog_ui.m, ps4_error_dialog_ui.m, ps4_ime_ui.m, ps4_ime_dialog_ui.m,
 // ps4_invitation_dialog_ui.m, ps4_np_commerce_ui.m, ps4_np_profile_dialog_ui.m,
-// ps4_game_custom_data_dialog_ui.m), with the same texts, buttons and results.
+// ps4_game_custom_data_dialog_ui.m, ps4_savedata_dialog_ui.m), with the same texts, buttons and results.
 //
 // Each dialog is a panel of the activity (GameActivity.showPanel): a non-modal window over the
 // game with a title, a text, a row of buttons and, as the dialog needs, a progress bar, an image,
-// a text field and a note line. The game keeps running and polls the library's status while it is
+// a text field, a list to choose from and a note line. The game keeps running and polls the library's status while it is
 // up. A dialog kind has one panel at a time: a new one replaces a panel the game left open.
 // The panel reports a button, the back gesture (as one of the buttons, or nothing) and text
 // edits to the native methods below with the dialog's serial; the button tells whether the panel
@@ -31,6 +31,7 @@
 #include "ps4_msg_dialog.h"
 #include "ps4_np_commerce.h"
 #include "ps4_np_profile_dialog.h"
+#include "ps4_savedata_dialog.h"
 
 // The dialog kinds (GameActivity keeps one panel per kind).
 enum {
@@ -42,6 +43,7 @@ enum {
     KIND_COMMERCE,
     KIND_PROFILE,
     KIND_GCDD,
+    KIND_SAVEDATA,
     KIND_COUNT
 };
 
@@ -69,6 +71,11 @@ enum {
     IME_CLOSE,
     DIALOG_OK,
     DIALOG_CANCEL,
+    SDD_FIRST,         // the confirming button of a save data message
+    SDD_SECOND,        // its No
+    SDD_SECOND_CANCEL, // its Cancel
+    SDD_LIST_CONFIRM,  // Save / Load / Delete the chosen entry
+    SDD_LIST_BACK,
 };
 
 typedef struct Panel {
@@ -88,6 +95,9 @@ typedef struct Panel {
     uint32_t edit_len, hint_len, max_length, caret;
     const uint8_t *image; // PNG or JPEG
     uint32_t image_size;
+    char *const *items; // a list to choose one from (UTF-8), NULL: none
+    int item_count;
+    int selected; // the item chosen at first, -1: none
 } Panel;
 
 static jmethodID g_show_panel, g_dismiss_panel, g_panel_text, g_panel_note, g_panel_progress, g_panel_edit,
@@ -170,10 +180,20 @@ static bool panel_show(const Panel *p) {
     }
     jstring title = utf8_string(env, p->title), text = utf8_string(env, p->text);
     jstring edit = utf16_string(env, p->edit_text, p->edit_len), hint = utf16_string(env, p->hint, p->hint_len);
+    jobjectArray items = NULL;
+    if (p->items) {
+        items = (*env)->NewObjectArray(env, p->item_count, string_class, NULL);
+        for (int i = 0; i < p->item_count; i++) {
+            jstring it = utf8_string(env, p->items[i]);
+            (*env)->SetObjectArrayElement(env, items, i, it);
+            delete_ref(env, it);
+        }
+    }
     (*env)->CallVoidMethod(env, activity, g_show_panel, (jint)p->kind, (jint)p->serial, title, text, buttons, enabled, actions,
                            (jint)p->focus, (jint)p->back, (jint)p->progress, image, (jint)p->edit, edit, hint,
-                           (jint)p->max_length, (jint)p->caret);
+                           (jint)p->max_length, (jint)p->caret, items, (jint)p->selected);
     ps4_android_check(env);
+    delete_ref(env, items);
     delete_ref(env, title);
     delete_ref(env, text);
     delete_ref(env, edit);
@@ -352,6 +372,82 @@ bool ps4_error_dialog_ui_show(uint32_t serial, const char *message) {
 }
 
 void ps4_error_dialog_ui_dismiss(void) { panel_dismiss(KIND_ERROR); }
+
+// ---- SaveDataDialog (ps4_savedata_dialog_ui.m) ----
+//
+// The texts and buttons come from the library (ps4_savedata_dialog_describe). A save list is a
+// list of radio buttons with the game's focused entry chosen; a dialog without buttons stays up
+// until the game closes it.
+
+bool ps4_savedata_dialog_ui_show(const SddSpec *s, uint32_t serial) {
+    SddContent *c = malloc(sizeof(*c));
+    if (!c) abort();
+    ps4_savedata_dialog_describe(s, c);
+    Text text = {0};
+    text_add(&text, "%s", c->text);
+    if (c->info[0]) text_add(&text, "\n\n%s", c->info);
+    Panel p = {.kind = KIND_SAVEDATA, .serial = serial, .title = c->title, .text = text.s, .focus = -1, .back = -1,
+               .progress = c->with_bar ? (int)(s->progress > 100 ? 100 : s->progress) : -1, .selected = -1};
+    char **labels = NULL;
+    if (c->list) {
+        labels = calloc((size_t)s->entry_count, sizeof(*labels));
+        if (!labels) abort();
+        for (int i = 0; i < s->entry_count; i++) {
+            labels[i] = malloc(1536);
+            if (!labels[i]) abort();
+            ps4_savedata_dialog_entry_label(&s->entries[i], labels[i], 1536);
+        }
+        p.items = labels;
+        p.item_count = s->entry_count;
+        p.selected = s->focus;
+    }
+    const bool list_mode = s->mode == ORBIS_SAVE_DATA_DIALOG_MODE_LIST;
+    // The confirming button sits at the right, Back / No / Cancel at its left.
+    if (c->button_count == 2) {
+        p.buttons[p.button_count] = c->buttons[1];
+        p.actions[p.button_count] = list_mode ? SDD_LIST_BACK : c->second_cancels ? SDD_SECOND_CANCEL : SDD_SECOND;
+        p.back = p.button_count++;
+    }
+    if (c->button_count >= 1) {
+        p.buttons[p.button_count] = c->buttons[0];
+        // A list without saves offers only Back.
+        p.actions[p.button_count] = list_mode ? (c->list ? SDD_LIST_CONFIRM : SDD_LIST_BACK) : SDD_FIRST;
+        if (list_mode && !c->list) p.back = p.button_count;
+        p.focus = p.button_count++;
+    }
+    for (int i = 0; i < p.button_count; i++) p.enabled[i] = true;
+    const bool shown = panel_show(&p);
+    for (int i = 0; labels && i < s->entry_count; i++) free(labels[i]);
+    free(labels);
+    free(text.s);
+    free(c);
+    return shown;
+}
+
+static bool sdd_press(uint32_t serial, int action, int selected) {
+    switch (action) {
+    case SDD_FIRST: ps4_savedata_dialog_answer(serial, true, false); return true;
+    case SDD_SECOND: ps4_savedata_dialog_answer(serial, false, false); return true;
+    case SDD_SECOND_CANCEL: ps4_savedata_dialog_answer(serial, false, true); return true;
+    case SDD_LIST_CONFIRM:
+        if (selected < 0) return false; // nothing chosen yet
+        ps4_savedata_dialog_choose(serial, selected);
+        return true;
+    case SDD_LIST_BACK: ps4_savedata_dialog_choose(serial, -1); return true;
+    }
+    return false;
+}
+
+void ps4_savedata_dialog_ui_progress(uint32_t serial, uint32_t percent) {
+    jobject activity = ps4_android_activity();
+    if (!activity) return;
+    JNIEnv *env = ps4_android_env();
+    (*env)->CallVoidMethod(env, activity, g_panel_progress, (jint)KIND_SAVEDATA, (jint)serial,
+                           (jint)(percent > 100 ? 100 : percent));
+    ps4_android_check(env);
+}
+
+void ps4_savedata_dialog_ui_dismiss(void) { panel_dismiss(KIND_SAVEDATA); }
 
 // ---- InvitationDialog (ps4_invitation_dialog_ui.m) ----
 //
@@ -724,13 +820,15 @@ void ps4_ime_dialog_ui_dismiss(void) { panel_dismiss(KIND_IME_DIALOG); }
 // ---- What the panels report (UI thread) ----
 
 // A button of panel `kind` showing dialog `serial` was pressed (the action the panel was shown
-// with); returns whether the panel closes.
-static jboolean JNICALL native_panel_button(JNIEnv *env, jclass cls, jint kind, jint serial, jint action) {
+// with; selected: the chosen item of its list, -1 if none); returns whether the panel closes.
+static jboolean JNICALL native_panel_button(JNIEnv *env, jclass cls, jint kind, jint serial, jint action,
+                                            jint selected) {
     (void)env;
     (void)cls;
     const uint32_t s = (uint32_t)serial;
     switch (kind) {
     case KIND_MSG: return msg_press(s, action);
+    case KIND_SAVEDATA: return sdd_press(s, action, selected);
     case KIND_ERROR: ps4_error_dialog_finish(s); return JNI_TRUE;
     case KIND_INVITATION:
         if (action == INVITATION_SEND) {
@@ -794,14 +892,14 @@ static void JNICALL native_panel_caret(JNIEnv *env, jclass cls, jint kind, jint 
 
 bool ps4_android_ui_register(JNIEnv *env, jclass cls) {
     static const JNINativeMethod methods[] = {
-        {"nativePanelButton", "(III)Z", (void *)native_panel_button},
+        {"nativePanelButton", "(IIII)Z", (void *)native_panel_button},
         {"nativePanelEdit", "(IILjava/lang/String;I)V", (void *)native_panel_edit},
         {"nativePanelCaret", "(III)V", (void *)native_panel_caret},
     };
     if ((*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0])) != 0) return false;
     g_show_panel = (*env)->GetMethodID(env, cls, "showPanel",
                                        "(IILjava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Z[IIII[BI"
-                                       "Ljava/lang/String;Ljava/lang/String;II)V");
+                                       "Ljava/lang/String;Ljava/lang/String;II[Ljava/lang/String;I)V");
     g_dismiss_panel = (*env)->GetMethodID(env, cls, "dismissPanel", "(I)V");
     g_panel_text = (*env)->GetMethodID(env, cls, "setPanelText", "(IILjava/lang/String;)V");
     g_panel_note = (*env)->GetMethodID(env, cls, "setPanelNote", "(IILjava/lang/String;)V");

@@ -247,7 +247,8 @@ func TestSaveDataDialog(t *testing.T) {
 	bin := buildHostCFlags(t, "savedata_dialog",
 		[]string{"-I../runtime/modules/libSceSaveData", "-fobjc-arc", frameworkFlag, "Cocoa"},
 		"../runtime/modules/libSceMsgDialog/ps4_common_dialog.c",
-		"../runtime/modules/libSceSaveDataDialog/ps4_savedata_dialog.m",
+		"../runtime/modules/libSceSaveDataDialog/ps4_savedata_dialog.c",
+		"../runtime/modules/libSceSaveDataDialog/ps4_savedata_dialog_ui.m",
 	)
 	runHostCases(t, bin, []string{
 		caseLifecycle,

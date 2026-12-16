@@ -56,12 +56,13 @@ the runtime, which the Android host layer implements (`host/ps4_android_ui.c`,
 | libSceNpCommerce | `ps4_np_commerce_ui_show`, `_dismiss`, `_icon` (`ps4_np_commerce_ui.m`) |
 | libSceNpProfileDialog | `ps4_np_profile_dialog_ui_show`, `_dismiss` (`ps4_np_profile_dialog_ui.m`) |
 | libSceCamera | `ps4_camera_capture_open`, `_close`, `_acquire`, `_device_count` (`ps4_camera_capture.m`) |
+| libSceSaveDataDialog | `ps4_savedata_dialog_ui_show`, `_progress`, `_dismiss` (`ps4_savedata_dialog_ui.m`) |
 
 The link check covers what the runtime calls. Library functions a title imports and that only the
-macOS host layer defines are not referenced by the runtime, and a title links them:
-`sceSaveDataDialog*` (10, `ps4_savedata_dialog.m`). The pad functions (`scePad*`, 21, and
-`sceKernelGetOpenPsId`) and the keyboard ones (`sceKeyboard*`, 6) were such too; they are now
-portable (`ps4_pad.c`, `ps4_keyboard.c`, below).
+macOS host layer defined were not referenced by the runtime, so it did not see them missing: the
+pad functions (`scePad*`, 21, and `sceKernelGetOpenPsId`), the keyboard ones (`sceKeyboard*`, 6)
+and the save data dialog (`sceSaveDataDialog*`, 10). All three are now a portable core and a host
+part (`ps4_pad.c`, `ps4_keyboard.c`, below, and `ps4_savedata_dialog.c`).
 
 #### Settings, keyboard and pad: a portable core and a host part
 
@@ -203,8 +204,54 @@ game, not to the runtime; the host and the presenter show such a frame on the wh
   `PS4_CAMERA` names one.
 - Native threads that call into Java are detached from the VM when they exit.
 
-Not done: the save data dialog. Of the dialogs the device test covers the
-message dialog (below); the others and the camera have no device test yet.
+- Save data dialog (`libSceSaveDataDialog`): `ps4_savedata_dialog.c` is the portable core (the
+  dialog's state, its texts in the languages of the macOS panels, the list of saves with their
+  title, details, date and size, and the answers); `ps4_savedata_dialog_ui.m` (macOS) and
+  `ps4_android_ui.c` (Android) only show it. On Android the list is a radio list in the panel,
+  the confirm button on the right, Back the second button; a confirm with nothing selected does
+  nothing. The progress bar dialog updates its bar and closes when the game closes it. Without a
+  window (`PS4_RECOMP_HEADLESS`, or `PS4_SAVEDATA_DIALOG=auto`) the dialog answers as before: the
+  first save, the affirmative button.
+
+Of the dialogs the device test covers the message dialog; its checks for the save data dialog
+(key S: a save list with a new item, then a progress bar) are written and have not run on a device
+yet. The others and the camera have no device test yet.
+
+#### Gran Turismo 7 imports
+
+GT7 (CUSA24767, v1.63) imports 38 functions no runtime library had. They are implemented, and
+the game builds with 0 unresolved imports (1223 host shims), and the runtime library defines all
+865 host shims the game's import stubs call, so none falls back to the weak `unimplemented host
+shim` (counted with `llvm-nm` on the build's `libps4_runtime.a` against the `shim_` names in the
+emitted stubs). Where a
+function needs something a host does not have, it reports what the console reports without it:
+
+- `libSceConvertKeycode` (new): `sceConvertKeycodeGetCharacter`, the character a USB HID keycode
+  types on keyboard types 1 to 39 with Shift, Caps Lock, Num Lock, AltGr and the Korean and Arabic
+  IME rules. Tables, layouts and rules are AnyPS5's (GPL-2.0, recovered from the firmware module);
+  the tables are generated from its source into `ps4_convert_keycode_tables.h`.
+- `libSceUsbStorageDialog` (new, 7 functions): Open checks the common dialog base parameter, the
+  user and the path as the firmware does. The dialog finishes with
+  `COMMON_DIALOG_RESULT_USER_CANCELED`: what the console reports for a confirmed device is not
+  known, so the game takes the path it takes when the player backs out.
+- `libSceContentExport`: Start, FromData and Finish. FromData pulls the content from the game's
+  callback and writes it to `<data>/Exported/<title>.<type>` (`<data>` is
+  `PS4RECOMP_DATA_DIR`), mounted for the game at `/av_contents/content`; the console's capture
+  gallery is not there.
+- `libSceJson2`: `InitParameterRtti`, the parameter of a title built without RTTI, whose
+  allocation functions then serve every allocation.
+- `sceNpGetAccountLanguage2` (the profile language as a BCP 47 tag, `en-US`),
+  `sceAudioOutDeviceIdOpen` (no device IDs are issued, so it refuses every one as an invalid port;
+  the default output is `sceAudioOutOpen`'s), and 23 more in `libScePad`, `libSceUsbd`,
+  `libSceNpWebApi`, `libSceNpManager`, `libSceNpSessionSignaling`, `libSceCoredump`, `libSceFont`
+  and POSIX `pread`.
+
+`sceVideoOutSubmitEopFlip` is a known shim without an implementation; GT7 does not import it (no
+import stub of the game or of its modules calls it), so it stays unimplemented until a game that
+does shows what it needs.
+
+The host tests `convert_keycode`, `usb_storage_dialog`, `content_export` and `json2` (case
+`rtti`) were built with the NDK and run on the Fold7.
 
 #### Building a recompiled title for Android
 

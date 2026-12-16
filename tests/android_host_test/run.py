@@ -17,6 +17,9 @@ so the first launch shows the startup settings window. The checks:
      to the display and, on a 21:9 display (the folded Fold7's outer one), fills all of it;
      D makes the title open a Yes/No message dialog: it shows the game's text, tapping No finishes
      it with the result the library reports for No (OK, button 2), and the panel closes;
+     S makes the title open a save data list: it shows the game's new saved data item and not a
+     directory that does not exist, Save finishes it with that item; then a progress bar dialog
+     with the game's text stays up until the title closes it, and its panel goes away;
   3a. the on-screen controls (TouchPad) reach scePadReadState: taps and holds on Cross, L2 and the
      touch pad click, a finger between Cross and Circle holding both, the left stick dragged right;
      their spots are computed here from the default layout (distances from the nearest edge in
@@ -255,6 +258,26 @@ def main():
     check(m is not None and m.groups() == ("0", "0", "2"),
           f"No finishes the dialog: result OK, button 2 ({m.group(0) if m else 'none'})")
     check(find_text(PKG, "Host test: press No", 1) is None, "the dialog is closed")
+
+    adb("shell", "input", "keyboard", "keyevent", "--duration", "200", "KEYCODE_S")
+    check(find_text(PKG, "Save Game", 10) is not None, "S: the save data list shows its title")
+    check(find_text(PKG, "+ Host test save", 3) is not None, "the list offers the game's new saved data item")
+    items = find_class(PKG, "android.widget.RadioButton", 3)
+    check(len(items) == 1, f"a directory that does not exist is not listed ({len(items)} items)")
+    save = find_text(PKG, "Save", 3)
+    if save:
+        adb("shell", "input", "tap", str(save[0]), str(save[1]))
+    m = wait_log(r"\[host-test\] save data list: rc (-?\d+) mode (-?\d+) result (-?\d+) dir '([^']*)'", 5)
+    check(m is not None and m.groups() == ("0", "1", "0", ""),
+          f"Save chooses the new saved data item: OK, empty directory name ({m.group(0) if m else 'none'})")
+    m = wait_log(r"\[host-test\] save data progress: open (-?\d+) set (-?\d+) status (\d+)", 5)
+    check(m is not None and m.groups() == ("0", "0", "2"),
+          f"the progress bar dialog runs until the game closes it ({m.group(0) if m else 'none'})")
+    check(find_text(PKG, "Host test: copying", 3) is not None, "the progress bar dialog shows the game's text")
+    m = wait_log(r"\[host-test\] save data progress closed: (-?\d+) status (\d+)", 5)
+    check(m is not None and m.groups() == ("0", "3"), f"Close finishes it ({m.group(0) if m else 'none'})")
+    time.sleep(0.5)
+    check(find_text(PKG, "Host test: copying", 1) is None, "and takes its panel down")
 
     # 4. Second launch: no window, the same settings.
     adb("shell", "am", "force-stop", PKG)
