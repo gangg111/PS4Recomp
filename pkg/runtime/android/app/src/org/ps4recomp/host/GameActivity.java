@@ -68,7 +68,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativePanelEdit(int kind, int serial, String text, int caret);
     private static native void nativePanelCaret(int kind, int serial, int caret);
 
-    private static final int PANEL_KINDS = 8; // ps4_android_ui.c KIND_COUNT
+    private static final int PANEL_KINDS = 9; // ps4_android_ui.c KIND_COUNT
     private static final int EDIT_FIELD = 1, EDIT_MULTILINE = 2, EDIT_PASSWORD = 4;
 
     private boolean started;

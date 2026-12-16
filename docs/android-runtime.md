@@ -213,9 +213,9 @@ game, not to the runtime; the host and the presenter show such a frame on the wh
   window (`PS4_RECOMP_HEADLESS`, or `PS4_SAVEDATA_DIALOG=auto`) the dialog answers as before: the
   first save, the affirmative button.
 
-Of the dialogs the device test covers the message dialog; its checks for the save data dialog
-(key S: a save list with a new item, then a progress bar) are written and have not run on a device
-yet. The others and the camera have no device test yet.
+Of the dialogs the device test covers the message dialog and the save data dialog (key S: a save
+list with a new item, then a progress bar); on the Fold7 all 65 checks of `run.py` pass. The others
+and the camera have no device test yet.
 
 #### Gran Turismo 7 imports
 
