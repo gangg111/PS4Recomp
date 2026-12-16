@@ -142,6 +142,10 @@ int32_t scePadOpenExt(int32_t userId, int32_t type, int32_t index, const void *p
 int32_t scePadOutputReport(int32_t handle, uint8_t reportId, void *buffer, size_t size);
 int32_t scePadGetExtControllerInformation(int32_t handle, OrbisPadExtendedControllerInformation *info);
 int32_t scePadGetFeatureReport(int32_t handle, uint8_t reportId, void *buffer, size_t size);
+int32_t scePadSetFeatureReport(int32_t handle, uint8_t reportId, const void *buffer, size_t size);
+// The extension unit reads: the standard pad's state (no extension unit is attached to a host pad).
+int32_t scePadReadStateExt(int32_t handle, OrbisPadData *data);
+int32_t scePadReadExt(int32_t handle, OrbisPadData *data, int32_t count);
 int32_t sceKernelGetOpenPsId(void *psId);
 
 // The keyboard to pad layout (README "Keyboard to DualShock 4 Mapping"): a key, by its USB HID
@@ -179,6 +183,9 @@ void shim_scePadOpenExt(GuestContext *ctx);
 void shim_scePadOutputReport(GuestContext *ctx);
 void shim_scePadGetExtControllerInformation(GuestContext *ctx);
 void shim_scePadGetFeatureReport(GuestContext *ctx);
+void shim_scePadSetFeatureReport(GuestContext *ctx);
+void shim_scePadReadStateExt(GuestContext *ctx);
+void shim_scePadReadExt(GuestContext *ctx);
 void shim_sceKernelGetOpenPsId(GuestContext *ctx);
 
 #ifdef __cplusplus

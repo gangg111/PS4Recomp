@@ -162,6 +162,14 @@ uint8_t sceUsbdGetBusNumber(SceUsbdDevice *device);
 uint8_t sceUsbdGetDeviceAddress(SceUsbdDevice *device);
 int32_t sceUsbdGetDeviceDescriptor(SceUsbdDevice *device, SceUsbdDeviceDescriptor *desc);
 int32_t sceUsbdGetConfigDescriptor(SceUsbdDevice *device, uint8_t config_index, SceUsbdConfigDescriptor **config);
+int32_t sceUsbdGetActiveConfigDescriptor(SceUsbdDevice *device, SceUsbdConfigDescriptor **config);
+int32_t sceUsbdGetStringDescriptor(SceUsbdDeviceHandle *dev_handle, uint8_t desc_index, uint16_t langid,
+                                   uint8_t *data, int32_t length);
+SceUsbdDevice *sceUsbdRefDevice(SceUsbdDevice *device);
+void sceUsbdUnrefDevice(SceUsbdDevice *device);
+int32_t sceUsbdCancelTransfer(SceUsbdTransfer *transfer);
+int32_t sceUsbdEventHandlingOk(void);
+int32_t sceUsbdResetDevice(SceUsbdDeviceHandle *dev_handle);
 void sceUsbdFreeConfigDescriptor(SceUsbdConfigDescriptor *config);
 
 int32_t sceUsbdSetConfiguration(SceUsbdDeviceHandle *dev_handle, int32_t config);
@@ -202,6 +210,13 @@ void shim_sceUsbdFillControlSetup(GuestContext *ctx);
 void shim_sceUsbdClaimInterface(GuestContext *ctx);
 void shim_sceUsbdAttachKernelDriver(GuestContext *ctx);
 void shim_sceUsbdGetConfigDescriptor(GuestContext *ctx);
+void shim_sceUsbdGetActiveConfigDescriptor(GuestContext *ctx);
+void shim_sceUsbdGetStringDescriptor(GuestContext *ctx);
+void shim_sceUsbdRefDevice(GuestContext *ctx);
+void shim_sceUsbdUnrefDevice(GuestContext *ctx);
+void shim_sceUsbdCancelTransfer(GuestContext *ctx);
+void shim_sceUsbdEventHandlingOk(GuestContext *ctx);
+void shim_sceUsbdResetDevice(GuestContext *ctx);
 void shim_sceUsbdSetConfiguration(GuestContext *ctx);
 void shim_sceUsbdGetDeviceAddress(GuestContext *ctx);
 void shim_sceUsbdFreeConfigDescriptor(GuestContext *ctx);

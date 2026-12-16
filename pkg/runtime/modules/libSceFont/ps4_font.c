@@ -485,6 +485,19 @@ void shim_sceFontAttachDeviceCacheBuffer(GuestContext *ctx) {
     SHIM_RETURN();
 }
 
+// sceFontDettachDeviceCacheBuffer(library): takes back the buffer sceFontAttachDeviceCacheBuffer
+// gave the library (the SDK's spelling).
+void shim_sceFontDettachDeviceCacheBuffer(GuestContext *ctx) {
+    uint64_t libGuest = ctx->rdi;
+    if (!libGuest || !ctx->mem_base) {
+        ctx->rax = (uint64_t)(int64_t)ORBIS_FONT_ERROR_INVALID_LIBRARY;
+        SHIM_RETURN();
+    }
+    *(uint64_t *)(ctx->mem_base + libGuest + 0xB0) = 0;
+    ctx->rax = ORBIS_FONT_OK;
+    SHIM_RETURN();
+}
+
 // 10. sceFontOpenFontSet
 void shim_sceFontOpenFontSet(GuestContext *ctx) {
     uint64_t libGuest = ctx->rdi;

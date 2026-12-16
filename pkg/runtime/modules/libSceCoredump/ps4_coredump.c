@@ -8,8 +8,8 @@
 //
 // The other functions are not registered by shadPS4; Uncharted 4 imports them. They are only
 // meaningful while a dump is being written, which never happens here:
-//  * sceCoredumpWriteUserData, sceCoredumpAttachMemoryRegion(AsUserFile) and
-//    sceCoredumpSetUserDataType add data to the dump being written: there is none, SCE_OK.
+//  * sceCoredumpWriteUserData, sceCoredumpAttachMemoryRegion(AsUserFile), sceCoredumpAttachUserFile
+//    and sceCoredumpSetUserDataType add data to the dump being written: there is none, SCE_OK.
 //  * sceCoredumpGetStopInfoGpu reads the GPU state at the time of the crash and is only valid
 //    inside the handler: ORBIS_COREDUMP_ERROR_NOT_IN_COREDUMP_HANDLER, what the console answers
 //    outside a dump.
@@ -85,6 +85,12 @@ void shim_sceCoredumpWriteUserData(GuestContext *ctx) {
 }
 
 void shim_sceCoredumpAttachMemoryRegionAsUserFile(GuestContext *ctx) {
+    ctx->rax = 0;
+    SHIM_RETURN();
+}
+
+// int sceCoredumpAttachUserFile(uint64_t id, const char *path)
+void shim_sceCoredumpAttachUserFile(GuestContext *ctx) {
     ctx->rax = 0;
     SHIM_RETURN();
 }

@@ -1105,6 +1105,24 @@ void shim_msync(GuestContext *ctx) {
   SHIM_RETURN();
 }
 
+// pread (POSIX: -1 and errno on failure), through the VFS as sceKernelPread
+void shim_pread(GuestContext *ctx) {
+  int fd = (int)ctx->rdi;
+  uint64_t buf_addr = ctx->rsi;
+  size_t nbyte = (size_t)ctx->rdx;
+  off_t offset = (off_t)ctx->rcx;
+  ssize_t ret;
+  PS4_HITCH_TIMED(PS4_HITCH_IO,
+                  ret = ps4_vfs_pread(fd, ctx->mem_base + buf_addr, nbyte, offset));
+  if (ret < 0) {
+    set_guest_errno(ctx, errno);
+    ctx->rax = (uint64_t)-1;
+  } else {
+    ctx->rax = (uint64_t)ret;
+  }
+  SHIM_RETURN();
+}
+
 // pwrite
 void shim_pwrite(GuestContext *ctx) {
   int fd = (int)ctx->rdi;

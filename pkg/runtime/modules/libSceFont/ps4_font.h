@@ -314,6 +314,7 @@ void shim_sceFontSupportExternalFonts(GuestContext *ctx);
 void shim_sceFontCreateRendererWithEdition(GuestContext *ctx);
 void shim_sceFontDestroyRenderer(GuestContext *ctx);
 void shim_sceFontAttachDeviceCacheBuffer(GuestContext *ctx);
+void shim_sceFontDettachDeviceCacheBuffer(GuestContext *ctx);
 void shim_sceFontOpenFontSet(GuestContext *ctx);
 void shim_sceFontCloseFont(GuestContext *ctx);
 void shim_sceFontBindRenderer(GuestContext *ctx);

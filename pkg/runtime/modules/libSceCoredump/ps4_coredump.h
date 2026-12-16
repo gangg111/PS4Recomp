@@ -36,6 +36,7 @@ void shim_sceCoredumpUnregisterCoredumpHandler(GuestContext *ctx);
 void shim_sceCoredumpWriteUserData(GuestContext *ctx);
 void shim_sceCoredumpAttachMemoryRegionAsUserFile(GuestContext *ctx);
 void shim_sceCoredumpAttachMemoryRegion(GuestContext *ctx);
+void shim_sceCoredumpAttachUserFile(GuestContext *ctx);
 void shim_sceCoredumpSetUserDataType(GuestContext *ctx);
 void shim_sceCoredumpGetStopInfoGpu(GuestContext *ctx);
 

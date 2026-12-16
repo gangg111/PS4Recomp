@@ -47,6 +47,7 @@ void shim_sceKernelFsync(GuestContext *ctx);
 void shim_ftruncate(GuestContext *ctx);
 void shim_sceKernelFtruncate(GuestContext *ctx);
 void shim_msync(GuestContext *ctx);
+void shim_pread(GuestContext *ctx);
 void shim_pwrite(GuestContext *ctx);
 void shim_sceKernelPwrite(GuestContext *ctx);
 void shim_unlink(GuestContext *ctx);

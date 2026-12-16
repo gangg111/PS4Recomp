@@ -109,6 +109,21 @@ static bool npx_object_remove(NpxObjectTable *t, int32_t owner, int32_t id) {
     return found;
 }
 
+// Whether id is live and owned by owner.
+static bool npx_object_live(NpxObjectTable *t, int32_t owner, int32_t id) {
+    if (id <= 0) return false;
+    bool found = false;
+    pthread_mutex_lock(&g_npx_mutex);
+    for (int i = 0; i < NPX_MAX_OBJECTS; i++) {
+        if (t->slot[i].id == id && t->slot[i].owner == owner) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_npx_mutex);
+    return found;
+}
+
 //=============================================================================
 // libSceNpManager
 //=============================================================================
@@ -158,6 +173,22 @@ void shim_sceNpInGameMessagePrepare(GuestContext *ctx) {
 //                                const void *data, size_t size)
 void shim_sceNpInGameMessageSendData(GuestContext *ctx) {
     NPX_LOG_ONCE("sceNpInGameMessageSendData -> SIGNED_OUT");
+    ctx->rax = (uint64_t)(int64_t)(int32_t)ORBIS_NP_ERROR_SIGNED_OUT;
+    SHIM_RETURN();
+}
+
+// int sceNpInGameMessagePrepareA(int libCtxId, int handleId, const void *reserved,
+//                                SceNpInGameMessageEventCallbackA cb, void *arg)
+// As sceNpInGameMessagePrepare: the callback is registered and never fires while offline.
+void shim_sceNpInGameMessagePrepareA(GuestContext *ctx) {
+    ctx->rax = 0;
+    SHIM_RETURN();
+}
+
+// int sceNpInGameMessageSendDataA(int libCtxId, int handleId, const SceNpPeerAddressA *to,
+//                                 const void *data, size_t size)
+void shim_sceNpInGameMessageSendDataA(GuestContext *ctx) {
+    NPX_LOG_ONCE("sceNpInGameMessageSendDataA -> SIGNED_OUT");
     ctx->rax = (uint64_t)(int64_t)(int32_t)ORBIS_NP_ERROR_SIGNED_OUT;
     SHIM_RETURN();
 }
@@ -276,6 +307,99 @@ void shim_sceNpWebApiRegisterExtdPushEventCallback(GuestContext *ctx) {
     SHIM_RETURN();
 }
 
+// int sceNpWebApiRegisterExtdPushEventCallbackA(int titleUserCtxId, int filterId, cbA, void *arg)
+// -> callbackId. A NULL callback is INVALID_ARGUMENT (shadPS4 np_web_api.cpp); the callback never
+// fires (no push events while offline).
+void shim_sceNpWebApiRegisterExtdPushEventCallbackA(GuestContext *ctx) {
+    if (!ctx->rdx) {
+        ctx->rax = (uint64_t)(int64_t)NPX_WEBAPI_ERROR_INVALID_ARGUMENT;
+        SHIM_RETURN();
+    }
+    ctx->rax = (uint64_t)(int64_t)npx_next(&g_npx_webapi_callback);
+    SHIM_RETURN();
+}
+
+// int sceNpWebApiAbortHandle(int libCtxId, int handleId)
+// No request is ever in flight (sending fails NOT_SIGNED_IN), so a live handle has nothing to abort.
+void shim_sceNpWebApiAbortHandle(GuestContext *ctx) {
+    bool ok = npx_object_live(&g_npx_webapi_handles, (int32_t)ctx->rdi, (int32_t)ctx->rsi);
+    ctx->rax = ok ? 0 : (uint64_t)(int64_t)NPX_WEBAPI_ERROR_HANDLE_NOT_FOUND;
+    SHIM_RETURN();
+}
+
+// int sceNpWebApiSetHandleTimeout(int libCtxId, int handleId, uint32_t timeoutMs)
+// The timeout would bound the handle's requests, none of which is sent.
+void shim_sceNpWebApiSetHandleTimeout(GuestContext *ctx) {
+    bool ok = npx_object_live(&g_npx_webapi_handles, (int32_t)ctx->rdi, (int32_t)ctx->rsi);
+    ctx->rax = ok ? 0 : (uint64_t)(int64_t)NPX_WEBAPI_ERROR_HANDLE_NOT_FOUND;
+    SHIM_RETURN();
+}
+
+// int sceNpWebApiSetMaxConnection(int libCtxId, int maxConnection)
+// The limit on concurrent connections; no connection is ever opened.
+void shim_sceNpWebApiSetMaxConnection(GuestContext *ctx) {
+    ctx->rax = (int32_t)ctx->rsi <= 0 ? (uint64_t)(int64_t)NPX_WEBAPI_ERROR_INVALID_ARGUMENT : 0;
+    SHIM_RETURN();
+}
+
+// int sceNpWebApiCreateMultipartRequest(int titleUserCtxId, const char *pApiGroup, const char *pPath,
+//                                       SceNpWebApiHttpMethod method, int64_t *pRequestId)
+// A request as sceNpWebApiCreateRequest makes it; methods GET, POST, PUT and DELETE (0..3).
+void shim_sceNpWebApiCreateMultipartRequest(GuestContext *ctx) {
+    if (!ctx->rsi || !ctx->rdx || (uint32_t)ctx->rcx > 3) {
+        ctx->rax = (uint64_t)(int64_t)NPX_WEBAPI_ERROR_INVALID_ARGUMENT;
+        SHIM_RETURN();
+    }
+    ctx->rax = (uint64_t)(int64_t)sceNpWebApiCreateRequest(
+        (int32_t)ctx->rdi, (const char *)NPX_GPTR(ctx, ctx->rsi), (const char *)NPX_GPTR(ctx, ctx->rdx),
+        (int32_t)ctx->rcx, NULL, (int64_t *)NPX_GPTR(ctx, ctx->r8));
+    SHIM_RETURN();
+}
+
+// Parts added to multipart requests: request id and its last part index. Request ids grow, so the
+// oldest entry is the one to reuse when the table is full.
+#define NPX_MULTIPART_REQUESTS 64
+static struct { int64_t request; int32_t parts; } g_npx_multipart[NPX_MULTIPART_REQUESTS];
+static int g_npx_multipart_next;
+
+// int sceNpWebApiAddMultipartPart(int64_t requestId, const SceNpWebApiMultipartPartParameter *pParam,
+//                                 int *pIndex) -> 0, *pIndex the new part's index (1, 2, ...)
+void shim_sceNpWebApiAddMultipartPart(GuestContext *ctx) {
+    int32_t *index = (int32_t *)NPX_GPTR(ctx, ctx->rdx);
+    if (!ctx->rsi || !index) {
+        ctx->rax = (uint64_t)(int64_t)NPX_WEBAPI_ERROR_INVALID_ARGUMENT;
+        SHIM_RETURN();
+    }
+    int64_t request = (int64_t)ctx->rdi;
+    pthread_mutex_lock(&g_npx_mutex);
+    int slot = -1;
+    for (int i = 0; i < NPX_MULTIPART_REQUESTS; i++) {
+        if (g_npx_multipart[i].request == request && g_npx_multipart[i].parts > 0) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = g_npx_multipart_next;
+        g_npx_multipart_next = (g_npx_multipart_next + 1) % NPX_MULTIPART_REQUESTS;
+        g_npx_multipart[slot].request = request;
+        g_npx_multipart[slot].parts = 0;
+    }
+    *index = ++g_npx_multipart[slot].parts;
+    pthread_mutex_unlock(&g_npx_mutex);
+    ctx->rax = 0;
+    SHIM_RETURN();
+}
+
+// int sceNpWebApiSendMultipartRequest2(int64_t requestId, int partIndex, const void *pData,
+//                                      size_t dataSize, SceNpWebApiResponseInformationOption *pRespInfo)
+void shim_sceNpWebApiSendMultipartRequest2(GuestContext *ctx) {
+    if ((int32_t)ctx->rsi <= 0 || !ctx->rdx || ctx->rcx == 0) {
+        ctx->rax = (uint64_t)(int64_t)NPX_WEBAPI_ERROR_INVALID_ARGUMENT;
+        SHIM_RETURN();
+    }
+    ctx->rax = (uint64_t)(int64_t)sceNpWebApiSendRequest2((int64_t)ctx->rdi, NPX_GPTR(ctx, ctx->rdx),
+                                                          (uint64_t)ctx->rcx, NPX_GPTR(ctx, ctx->r8));
+    SHIM_RETURN();
+}
+
 // int sceNpWebApiRegisterServicePushEventCallback(int titleUserCtxId, int filterId, cb, void *arg) -> callbackId
 // A NULL callback is INVALID_ARGUMENT (shadPS4 np_web_api.cpp).
 void shim_sceNpWebApiRegisterServicePushEventCallback(GuestContext *ctx) {
@@ -391,6 +515,17 @@ void shim_sceNpSessionSignalingGetConnectionInfo(GuestContext *ctx) {
 void shim_sceNpSessionSignalingGetConnectionStatus(GuestContext *ctx) {
     int32_t *status = (int32_t *)NPX_GPTR(ctx, ctx->rdx);
     if (status) *status = NPX_SIGNALING_CONN_STATUS_INACTIVE;
+    ctx->rax = (uint64_t)(int64_t)NPX_SIGNALING_ERROR_CONN_NOT_FOUND;
+    SHIM_RETURN();
+}
+
+// int sceNpSessionSignalingGetConnectionFromPeerAddress2(int ctxId, const SceNpPeerAddressA *peer,
+//                                                       int *connId): no connection exists offline.
+void shim_sceNpSessionSignalingGetConnectionFromPeerAddress2(GuestContext *ctx) {
+    if (!ctx->rsi || !ctx->rdx) {
+        ctx->rax = (uint64_t)(int64_t)NPX_SIGNALING_ERROR_INVALID_ARGUMENT;
+        SHIM_RETURN();
+    }
     ctx->rax = (uint64_t)(int64_t)NPX_SIGNALING_ERROR_CONN_NOT_FOUND;
     SHIM_RETURN();
 }

@@ -38,6 +38,7 @@ void shim__ZN3sce4Json5ValueC1EPKc(GuestContext *ctx);
 void shim__ZN3sce4Json5ValueC1ERKNS0_6StringE(GuestContext *ctx);
 void shim__ZN3sce4Json5ValueC1ERKNS0_6ObjectE(GuestContext *ctx);
 void shim__ZN3sce4Json5ValueC1ERKNS0_5ArrayE(GuestContext *ctx);
+void shim__ZN3sce4Json5ValueC1ERKS1_(GuestContext *ctx);
 void shim__ZN3sce4Json5ValueD1Ev(GuestContext *ctx);
 void shim__ZN3sce4Json5ValueaSERKS1_(GuestContext *ctx);
 void shim__ZN3sce4Json5Value5clearEv(GuestContext *ctx);

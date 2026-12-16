@@ -1021,6 +1021,35 @@ int32_t scePadGetExtControllerInformation(int32_t handle, OrbisPadExtendedContro
   return scePadGetControllerInformation(handle, &info->base);
 }
 
+// A feature report for the controller (a DualShock 4 setting, a wheel's configuration). The host
+// pads are Android and macOS game controllers without a HID report path to them, so the report is
+// not delivered: the call is checked as the console checks it and the first report of each id is
+// logged as dropped.
+int32_t scePadSetFeatureReport(int32_t handle, uint8_t reportId, const void *buffer, size_t size) {
+  static uint64_t logged[4];
+  pthread_mutex_lock(&g_pad_mutex);
+  int found = find_slot(handle) != NULL;
+  int first = found && !(logged[reportId >> 6] & (1ull << (reportId & 63)));
+  if (first) logged[reportId >> 6] |= 1ull << (reportId & 63);
+  pthread_mutex_unlock(&g_pad_mutex);
+  if (!found)
+    return ORBIS_PAD_ERROR_INVALID_HANDLE;
+  if (!buffer || size == 0)
+    return ORBIS_PAD_ERROR_INVALID_ARG;
+  if (first)
+    fprintf(stderr, "[pad] scePadSetFeatureReport(handle %d, report 0x%02x, %zu bytes): not delivered, "
+                    "the host controller has no HID report path\n", handle, reportId, size);
+  return 0;
+}
+
+int32_t scePadReadStateExt(int32_t handle, OrbisPadData *data) {
+  return scePadReadState(handle, data);
+}
+
+int32_t scePadReadExt(int32_t handle, OrbisPadData *data, int32_t count) {
+  return scePadRead(handle, data, count);
+}
+
 int32_t scePadGetFeatureReport(int32_t handle, uint8_t reportId, void *buffer, size_t size) {
   if (handle <= 0)
     return ORBIS_PAD_ERROR_INVALID_HANDLE;
@@ -1155,6 +1184,27 @@ void shim_scePadGetFeatureReport(GuestContext *ctx) {
     void *buffer = ctx->rdx ? (void *)(ctx->mem_base + ctx->rdx) : NULL;
     size_t size = (size_t)ctx->rcx;
     ctx->rax = (uint64_t)(int64_t)scePadGetFeatureReport(handle, reportId, buffer, size);
+    SHIM_RETURN();
+}
+void shim_scePadSetFeatureReport(GuestContext *ctx) {
+    int32_t handle = (int32_t)ctx->rdi;
+    uint8_t reportId = (uint8_t)ctx->rsi;
+    const void *buffer = ctx->rdx ? (const void *)(ctx->mem_base + ctx->rdx) : NULL;
+    size_t size = (size_t)ctx->rcx;
+    ctx->rax = (uint64_t)(int64_t)scePadSetFeatureReport(handle, reportId, buffer, size);
+    SHIM_RETURN();
+}
+void shim_scePadReadStateExt(GuestContext *ctx) {
+    int32_t handle = (int32_t)ctx->rdi;
+    OrbisPadData *data = ctx->rsi ? (OrbisPadData *)(ctx->mem_base + ctx->rsi) : NULL;
+    ctx->rax = (uint64_t)(int64_t)scePadReadStateExt(handle, data);
+    SHIM_RETURN();
+}
+void shim_scePadReadExt(GuestContext *ctx) {
+    int32_t handle = (int32_t)ctx->rdi;
+    OrbisPadData *data = ctx->rsi ? (OrbisPadData *)(ctx->mem_base + ctx->rsi) : NULL;
+    int32_t count = (int32_t)ctx->rdx;
+    ctx->rax = (uint64_t)(int64_t)scePadReadExt(handle, data, count);
     SHIM_RETURN();
 }
 void shim_sceKernelGetOpenPsId(GuestContext *ctx) {

@@ -74,6 +74,59 @@ int32_t sceUsbdGetConfigDescriptor(SceUsbdDevice *device, uint8_t config_index, 
     return ORBIS_USBD_ERROR_NO_DEVICE;
 }
 
+// The host passes no USB device to the guest (sceUsbdGetDeviceList lists none), so there is no
+// device whose descriptors could be read and no transfer that could be in flight. These follow
+// libusb, which libSceUsbd wraps.
+int32_t sceUsbdGetActiveConfigDescriptor(SceUsbdDevice *device, SceUsbdConfigDescriptor **config) {
+    (void)device;
+    if (config) {
+        *config = NULL;
+    }
+    return ORBIS_USBD_ERROR_NO_DEVICE;
+}
+
+int32_t sceUsbdGetStringDescriptor(SceUsbdDeviceHandle *dev_handle, uint8_t desc_index, uint16_t langid,
+                                   uint8_t *data, int32_t length) {
+    (void)desc_index;
+    (void)langid;
+    if (!dev_handle || !data || length <= 0) {
+        return ORBIS_USBD_ERROR_INVALID_PARAM;
+    }
+    return ORBIS_USBD_ERROR_NO_DEVICE;
+}
+
+// libusb_ref_device returns the device it was given; no device is ever handed out here, so there
+// is no count to keep.
+SceUsbdDevice *sceUsbdRefDevice(SceUsbdDevice *device) {
+    return device;
+}
+
+void sceUsbdUnrefDevice(SceUsbdDevice *device) {
+    (void)device;
+}
+
+// libusb_cancel_transfer: NOT_FOUND for a transfer that is not in flight; sceUsbdSubmitTransfer
+// never puts one in flight.
+int32_t sceUsbdCancelTransfer(SceUsbdTransfer *transfer) {
+    if (!transfer) {
+        return ORBIS_USBD_ERROR_INVALID_PARAM;
+    }
+    return ORBIS_USBD_ERROR_NOT_FOUND;
+}
+
+// libusb_event_handling_ok: 1 while the calling thread may go on handling events. No other thread
+// takes the event lock away here.
+int32_t sceUsbdEventHandlingOk(void) {
+    return 1;
+}
+
+int32_t sceUsbdResetDevice(SceUsbdDeviceHandle *dev_handle) {
+    if (!dev_handle) {
+        return ORBIS_USBD_ERROR_INVALID_PARAM;
+    }
+    return ORBIS_USBD_ERROR_NO_DEVICE;
+}
+
 void sceUsbdFreeConfigDescriptor(SceUsbdConfigDescriptor *config) {
     if (config) {
         free(config);
@@ -327,6 +380,45 @@ void shim_sceUsbdAttachKernelDriver(GuestContext *ctx) {
 void shim_sceUsbdGetConfigDescriptor(GuestContext *ctx) {
     SceUsbdConfigDescriptor **config = ctx->rdx ? (SceUsbdConfigDescriptor **)(ctx->mem_base + ctx->rdx) : NULL;
     ctx->rax = (uint64_t)(int64_t)sceUsbdGetConfigDescriptor((SceUsbdDevice *)ctx->rdi, (uint8_t)ctx->rsi, config);
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdGetActiveConfigDescriptor(GuestContext *ctx) {
+    SceUsbdConfigDescriptor **config = ctx->rsi ? (SceUsbdConfigDescriptor **)(ctx->mem_base + ctx->rsi) : NULL;
+    ctx->rax = (uint64_t)(int64_t)sceUsbdGetActiveConfigDescriptor((SceUsbdDevice *)ctx->rdi, config);
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdGetStringDescriptor(GuestContext *ctx) {
+    uint8_t *data = ctx->rcx ? (uint8_t *)(ctx->mem_base + ctx->rcx) : NULL;
+    ctx->rax = (uint64_t)(int64_t)sceUsbdGetStringDescriptor((SceUsbdDeviceHandle *)ctx->rdi, (uint8_t)ctx->rsi,
+                                                             (uint16_t)ctx->rdx, data, (int32_t)ctx->r8);
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdRefDevice(GuestContext *ctx) {
+    ctx->rax = (uint64_t)sceUsbdRefDevice((SceUsbdDevice *)ctx->rdi);
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdUnrefDevice(GuestContext *ctx) {
+    sceUsbdUnrefDevice((SceUsbdDevice *)ctx->rdi);
+    ctx->rax = 0;
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdCancelTransfer(GuestContext *ctx) {
+    ctx->rax = (uint64_t)(int64_t)sceUsbdCancelTransfer((SceUsbdTransfer *)ctx->rdi);
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdEventHandlingOk(GuestContext *ctx) {
+    ctx->rax = (uint64_t)(int64_t)sceUsbdEventHandlingOk();
+    SHIM_RETURN();
+}
+
+void shim_sceUsbdResetDevice(GuestContext *ctx) {
+    ctx->rax = (uint64_t)(int64_t)sceUsbdResetDevice((SceUsbdDeviceHandle *)ctx->rdi);
     SHIM_RETURN();
 }
 

@@ -788,6 +788,11 @@ SHIM(_ZN3sce4Json5ValueC1ERKNS0_5ArrayE) {
     list_copy(ctx, ctx->rdi + V_PAYLOAD, ctx->rsi, ctx->rdi);
     RETURN(ctx->rdi);
 }
+SHIM(_ZN3sce4Json5ValueC1ERKS1_) {
+    value_construct(ctx, T_NULL, 0);
+    value_assign(ctx, ctx->rdi, ctx->rsi, T_NULL);
+    RETURN(ctx->rdi);
+}
 SHIM(_ZN3sce4Json5ValueD1Ev) {
     value_clear(ctx, ctx->rdi);
     json_free(ctx, MEM_U64(ctx->rdi + V_CALLBACK));
