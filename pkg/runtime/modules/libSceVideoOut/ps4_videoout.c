@@ -688,7 +688,9 @@ int32_t sceVideoOutGetResolutionStatus(int32_t handle, OrbisVideoOutResolutionSt
     status->height = 1080;
     status->paneWidth = 1920;
     status->paneHeight = 1080;
-    status->refreshRate = 60;
+    // The refresh rate is a SceVideoOutRefreshRate code. Gran Turismo 7 starts its frame clock
+    // only for the codes it knows (59.94 Hz, 119.88 Hz, any): 60 left it waiting forever.
+    status->refreshRate = SCE_VIDEO_OUT_REFRESH_RATE_59_94HZ;
     status->screenSize = 55.0f;
     return 0;
 }
@@ -978,6 +980,7 @@ void shim_sceVideoOutAddVblankEvent(GuestContext *ctx) {
     void *udata = (void *)(uintptr_t)ctx->rdx;
     int32_t rc = sceVideoOutAddVblankEvent(eq, handle, udata);
     ctx->rax = (uint64_t)(int64_t)rc;
+    fprintf(stderr, "[videoout] AddVblankEvent(eq=%lld, handle=%d, udata=%p) -> %d\n", (long long)(intptr_t)eq, handle, udata, rc);
     SHIM_RETURN();
 }
 

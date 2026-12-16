@@ -23,6 +23,9 @@ extern "C" {
 // The idents of the VideoOut events in an event queue (shadPS4 OrbisVideoOutInternalEventId).
 #define VIDEO_OUT_EVENT_FLIP 6
 #define VIDEO_OUT_EVENT_VBLANK 7
+
+// SceVideoOutRefreshRate (shadPS4 video_out.h): a code, not a frequency.
+#define SCE_VIDEO_OUT_REFRESH_RATE_59_94HZ 3
 #define ORBIS_VIDEO_OUT_ERROR_NO_EMPTY_SLOT 0x8029000Fu
 #define ORBIS_VIDEO_OUT_ERROR_SLOT_OCCUPIED 0x80290010u
 
